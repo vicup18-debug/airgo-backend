@@ -10,7 +10,7 @@ require('dotenv').config();
 const authRoutes = require('./routes/auth');
 const hotelRoutes = require('./routes/hotels');
 const roomRoutes = require('./routes/rooms');
-// const carRoutes = require('./routes/cars'); // Uncomment this once you create the file
+const carRoutes = require('./routes/cars');
 const Booking = require('./models/bookings');
 
 // Initialize App
@@ -60,7 +60,7 @@ const io = new Server(server, {
 app.use('/api/auth', authRoutes);
 app.use('/api/hotels', hotelRoutes);
 app.use('/api/rooms', roomRoutes);
-// app.use('/api/cars', carRoutes); // Placeholder for the new car rental system
+app.use('/api/cars', carRoutes);
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));

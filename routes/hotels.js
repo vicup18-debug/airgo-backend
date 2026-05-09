@@ -1,38 +1,36 @@
 const express = require('express');
-const Hotel = require('../models/hotel');
 const router = express.Router();
-const { isPartner, isSuperAdmin } = require('./authMiddleware');
+const Hotel = require('../models/hotels');
 
-// 🟢 GET ALL HOTELS (Your mobile app will call this for the Home Screen)
+// GET all available hotels
 router.get('/', async (req, res) => {
     try {
-        const hotels = await Hotel.find();
+        const hotels = await Hotel.find({ availableRooms: { $gt: 0 } }).sort({ createdAt: -1 });
         res.status(200).json(hotels);
-    } catch (error) {
-        res.status(500).json({ message: "Error fetching hotels", error });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
-// 🟢 CREATE A NEW HOTEL (We'll use this to seed our database today)
+// POST a new hotel (Superadmin/Partner)
 router.post('/', async (req, res) => {
     try {
         const newHotel = new Hotel(req.body);
         const savedHotel = await newHotel.save();
         res.status(201).json(savedHotel);
-    } catch (error) {
-        res.status(500).json({ message: "Error creating hotel", error });
+    } catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+
+// DELETE a hotel
+router.delete('/:id', async (req, res) => {
+    try {
+        await Hotel.findByIdAndDelete(req.params.id);
+        res.status(200).json({ message: 'Hotel removed successfully' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
 module.exports = router;
-
-// 🟢 GET A SINGLE HOTEL BY ID
-router.get('/:id', async (req, res) => {
-    try {
-        const hotel = await Hotel.findById(req.params.id);
-        if (!hotel) return res.status(404).json({ message: "Hotel not found" });
-        res.status(200).json(hotel);
-    } catch (error) {
-        res.status(500).json({ message: "Error fetching hotel", error });
-    }
-});
