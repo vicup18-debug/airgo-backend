@@ -4,12 +4,14 @@ const userSchema = new mongoose.Schema({
     name: { type: String, required: true },
     email: { type: String, required: true, unique: true },
     password: { type: String, required: true },
-    // 🟢 NEW: The Role System
     role: {
         type: String,
-        enum: ['user', 'partner', 'superadmin'],
-        default: 'user'
-    }
-}, { timestamps: true });
+        enum: ['client', 'partner', 'admin'],
+        default: 'client'
+    },
+    phoneNumber: String,
+    businessName: String, // For Partners
+    createdAt: { type: Date, default: Date.now }
+});
 
 module.exports = mongoose.model('User', userSchema);
