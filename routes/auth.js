@@ -2,12 +2,13 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const User = require('../models/user');
+const User = require('../models/User'); // Ensure capital 'U' matches your model file
 
-// 🟢 REGISTER A NEW USER
+// 🟢 REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
     try {
-        const { name, email, password, phone, role } = req.body;
+        // ADDED: businessName to catch partner registrations
+        const { name, email, password, phone, role, businessName } = req.body;
 
         // 1. Check if user already exists
         let user = await User.findOne({ email });
@@ -22,18 +23,19 @@ router.post('/register', async (req, res) => {
             name,
             email,
             password: hashedPassword,
-            phone: phone || '',
-            role: role || 'user' // Default to normal user if none is provided
+            phoneNumber: phone || '',
+            businessName: businessName || '', // Saves business name if they are a partner
+            role: role || 'client' // Aligned with the schema default
         });
         await user.save();
 
-        // 🟢 FIX: Send the user data back so the mobile app can auto-login!
         res.status(201).json({
             message: "User created successfully!",
             userId: user._id,
             name: user.name,
             email: user.email,
-            role: user.role
+            role: user.role,
+            isApproved: user.isApproved
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
@@ -56,16 +58,47 @@ router.post('/login', async (req, res) => {
         // 3. Create a secure token (VIP Pass)
         const token = jwt.sign({ userId: user._id }, 'soma_concepts_secret_key', { expiresIn: '7d' });
 
-        // 🟢 FIX: Send the ROLE and EMAIL back to the mobile app!
         res.status(200).json({
             token,
+            id: user._id, // Added 'id' to map perfectly to your Next.js frontend logic
             userId: user._id,
             name: user.name,
-            email: user.email, // The app needs this for payments
-            role: user.role    // The app needs this for the Dashboard Redirect
+            email: user.email,
+            role: user.role,
+            isApproved: user.isApproved // 🟢 CRITICAL: Tells the frontend if the partner is approved
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
+    }
+});
+
+// ==========================================
+// 🛡️ SUPERADMIN ONLY ROUTES
+// ==========================================
+
+// 🟢 GET ALL PARTNERS (For Superadmin Dashboard)
+router.get('/partners', async (req, res) => {
+    try {
+        // Fetches only partners, hides passwords, sorts newest first
+        const partners = await User.find({ role: 'partner' }).select('-password').sort({ createdAt: -1 });
+        res.status(200).json(partners);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 🟢 APPROVE A PARTNER (For Superadmin Dashboard)
+router.put('/approve-partner/:id', async (req, res) => {
+    try {
+        const updatedPartner = await User.findByIdAndUpdate(
+            req.params.id,
+            { isApproved: true },
+            { new: true } // Returns the updated document
+        ).select('-password');
+
+        res.status(200).json(updatedPartner);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
     }
 });
 

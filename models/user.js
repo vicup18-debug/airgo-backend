@@ -11,6 +11,14 @@ const userSchema = new mongoose.Schema({
     },
     phoneNumber: String,
     businessName: String, // For Partners
+    isApproved: {
+        type: Boolean,
+        default: function () {
+            // Clients and Admins are instantly approved. Partners default to false (Pending).
+            return this.role === 'client' || this.role === 'admin' ? true : false;
+        }
+    },
+
     createdAt: { type: Date, default: Date.now }
 });
 
