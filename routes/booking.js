@@ -3,7 +3,7 @@ const router = express.Router();
 const axios = require('axios');
 const nodemailer = require('nodemailer');
 const PDFDocument = require('pdfkit');
-const Booking = require('../models/booking');
+const Booking = require('../models/booking'); // Ensure capital 'B' to match your model filename
 
 // 🟢 MOCK EMAIL TRANSPORT (Replace user/pass with your real Airgo SMTP details)
 const transporter = nodemailer.createTransport({
@@ -14,87 +14,103 @@ const transporter = nodemailer.createTransport({
     }
 });
 
-// 🟢 POST: Create Booking, Verify Payment, & Send Invoice
-router.post('/confirm', async (req, res) => {
+// 🟢 1. GET ALL BOOKINGS (For Superadmin Dashboard)
+router.get('/', async (req, res) => {
     try {
-        const { guestName, guestEmail, hotelId, hotelName, roomId, nights, totalPaid, paymentReference } = req.body;
+        const bookings = await Booking.find().sort({ createdAt: -1 });
+        res.status(200).json(bookings);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching all bookings" });
+    }
+});
 
-        // 1. (Optional) Verify transaction with Paystack API before proceeding
-        // const paystackRes = await axios.get(`https://api.paystack.co/transaction/verify/${paymentReference}`, {
-        //     headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }
-        // });
-        // if (paystackRes.data.data.status !== 'success') return res.status(400).json({ error: 'Payment verification failed' });
+// 🟢 2. GET BOOKINGS FOR SPECIFIC CLIENT/PARTNER
+router.get('/user/:userId', async (req, res) => {
+    try {
+        const bookings = await Booking.find({ userId: req.params.userId }).sort({ createdAt: -1 });
+        res.status(200).json(bookings);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching user bookings" });
+    }
+});
 
-        // 2. Calculate the 70% Refund Policy Amount
-        const refundAmount = totalPaid * 0.7;
+// 🟢 3. POST: Create Booking, Handle Escrow, & Send PDF Invoice
+router.post('/', async (req, res) => {
+    try {
+        // We use the unified names matching your frontend payload and unified schema
+        const { userId, itemId, itemName, itemType, partnerId, checkIn, checkOut, guests, totalPrice } = req.body;
 
-        // 3. Save to Database (Funds go into Escrow Hold automatically)
+        // Strip commas and strings from the incoming price to do math
+        const numericPrice = typeof totalPrice === 'string'
+            ? parseInt(totalPrice.replace(/[^0-9]/g, ''))
+            : totalPrice;
+
+        // 🟢 SAVE TO DATABASE (Escrow Hold is True by default in Schema)
         const newBooking = new Booking({
-            guestName,
-            guestEmail,
-            hotelId,
-            hotelName,
-            roomId,
-            nights,
-            totalPaid,
-            refundAmount,
-            paymentReference,
-            escrowHold: true,
-            paymentStatus: 'Paid'
+            userId,
+            itemId,
+            itemName,
+            itemType,
+            partnerId,
+            checkIn,
+            checkOut,
+            guests,
+            totalPrice: totalPrice, // Save string format for display
+            status: 'Pending Escrow'
         });
 
         const savedBooking = await newBooking.save();
 
-        // 4. Generate PDF Invoice in Memory
-        const doc = new PDFDocument({ margin: 50 });
-        let buffers = [];
-        doc.on('data', buffers.push.bind(buffers));
+        // --- OPTIONAL: EMAIL DISPATCH LOGIC ---
+        // I have wrapped the email logic in a try/catch so if you haven't set up your 
+        // real Gmail App Password yet, the booking will still save without crashing the server.
+        try {
+            const doc = new PDFDocument({ margin: 50 });
+            let buffers = [];
+            doc.on('data', buffers.push.bind(buffers));
 
-        // Build the PDF Design
-        doc.fontSize(25).fillColor('#004A99').text('Airgo.ng', { align: 'center' });
-        doc.fontSize(12).fillColor('#718096').text('Official VAT Invoice & Itinerary', { align: 'center' }).moveDown(2);
+            // Build PDF Design
+            doc.fontSize(25).fillColor('#004A99').text('Airgo.ng', { align: 'center' });
+            doc.fontSize(12).fillColor('#718096').text('Official VAT Invoice & Itinerary', { align: 'center' }).moveDown(2);
 
-        doc.fillColor('#1A202C').fontSize(14).text(`Booking Reference: ${savedBooking._id}`);
-        doc.fontSize(12).text(`Guest Name: ${guestName}`);
-        doc.text(`Hotel: ${hotelName}`);
-        doc.text(`Nights: ${nights}`);
-        doc.moveDown();
+            doc.fillColor('#1A202C').fontSize(14).text(`Booking Reference: ${savedBooking._id}`);
+            doc.fontSize(12).text(`Property/Asset: ${itemName} (${itemType.toUpperCase()})`);
+            doc.text(`Dates: ${checkIn} to ${checkOut}`);
+            doc.moveDown();
 
-        doc.fontSize(16).fillColor('#004A99').text(`Total Paid: NGN ${totalPaid.toLocaleString()}`);
-        doc.moveDown();
+            doc.fontSize(16).fillColor('#004A99').text(`Total Escrow: NGN ${totalPrice}`);
+            doc.moveDown();
 
-        // Inject the QA Refund Policy into the PDF
-        doc.fontSize(10).fillColor('#D97706').text('Airgo Escrow Protection Policy:');
-        doc.fillColor('#718096').text(`Your funds are held securely by Airgo.ng. Valid cancellations within the timeframe are eligible for a 70% refund (NGN ${refundAmount.toLocaleString()}).`);
+            // Refund Policy
+            const refundAmount = numericPrice * 0.7;
+            doc.fontSize(10).fillColor('#D97706').text('Airgo Escrow Protection Policy:');
+            doc.fillColor('#718096').text(`Your funds are held securely. Cancellations within policy are eligible for a 70% refund (NGN ${refundAmount.toLocaleString()}).`);
+            doc.end();
 
-        doc.end();
+            doc.on('end', async () => {
+                const pdfData = Buffer.concat(buffers);
 
-        // Wait for PDF to finish generating
-        doc.on('end', async () => {
-            const pdfData = Buffer.concat(buffers);
+                // Note: We need a way to pass the user's real email from the frontend for this to work perfectly.
+                // For now, it will attempt to send to your default Airgo email.
+                const mailOptions = {
+                    from: '"Airgo Transport" <no-reply@airgo.ng>',
+                    to: process.env.EMAIL_USER || 'airgotravelandtour@gmail.com',
+                    subject: `Airgo Booking Confirmed: ${itemName}`,
+                    text: `Your reservation for ${itemName} is secured in escrow. Find your invoice attached.`,
+                    attachments: [{ filename: `Airgo_Invoice_${savedBooking._id}.pdf`, content: pdfData }]
+                };
 
-            // 5. Send the Email with the PDF attached
-            const mailOptions = {
-                from: '"Airgo Travel & Tours" <no-reply@airgo.ng>',
-                to: guestEmail,
-                subject: `Booking Confirmed: ${hotelName}`,
-                text: `Hello ${guestName},\n\nYour stay at ${hotelName} is confirmed. Please find your official invoice attached.\n\nThank you for choosing Airgo.ng!`,
-                attachments: [
-                    {
-                        filename: `Airgo_Invoice_${savedBooking._id}.pdf`,
-                        content: pdfData
-                    }
-                ]
-            };
-
-            await transporter.sendMail(mailOptions);
-
-            // 6. Respond to Frontend
-            res.status(200).json({
-                success: true,
-                message: 'Booking confirmed, funds in escrow, invoice sent.',
-                bookingId: savedBooking._id
+                await transporter.sendMail(mailOptions);
             });
+        } catch (emailError) {
+            console.log("Booking saved, but PDF/Email failed (likely missing SMTP credentials).", emailError.message);
+        }
+
+        // 🟢 RESPOND TO FRONTEND IMMEDIATELY
+        res.status(201).json({
+            success: true,
+            message: 'Booking confirmed, funds in escrow.',
+            bookingId: savedBooking._id
         });
 
     } catch (error) {
