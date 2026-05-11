@@ -11,4 +11,4 @@ const carSchema = new mongoose.Schema({
     partnerId: { type: String, default: 'admin' } // Identifies who owns the car
 }, { timestamps: true });
 
-module.exports = mongoose.model('Car', carSchema);
+module.exports = mongoose.model('car', carSchema);

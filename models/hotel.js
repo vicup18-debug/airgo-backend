@@ -7,7 +7,7 @@ const hotelSchema = new mongoose.Schema({
     image: { type: String, required: true },
     amenities: String,
     availableRooms: { type: Number, default: 1 },
-    partnerId: { type: String, default: 'admin' }
+    partnerId: { type: String, default: 'Admin' }
 }, { timestamps: true });
 
-module.exports = mongoose.model('Hotel', hotelSchema);
+module.exports = mongoose.model('hotel', hotelSchema);

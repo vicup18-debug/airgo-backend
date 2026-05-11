@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const Hotel = require('../models/hotels');
+const Hotel = require('../models/hotel');
 
 // GET all available hotels
 router.get('/', async (req, res) => {
