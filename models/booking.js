@@ -7,14 +7,14 @@ const bookingSchema = new mongoose.Schema({
     itemName: { type: String, required: true },
     itemType: { type: String, enum: ['hotel', 'car'], required: true },
     partnerId: { type: String, required: true }, // So the Fleet/Hotel Manager gets credited
-    
+
     // 🟢 DATES & GUESTS
     checkIn: { type: String, required: true },
     checkOut: { type: String, required: true },
     guests: { type: Number, default: 1 },
-    
+
     // 🟢 PRICING (Saved as String to keep the formatting from the frontend)
-    totalPrice: { type: String, required: true }, 
+    totalPrice: { type: String, required: true },
 
     // 🟢 AIRGO ESCROW & PAYMENT SYSTEM (Your logic retained)
     paymentReference: { type: String, required: false }, // Optional for now, required later when Paystack/Flutterwave is added
@@ -30,4 +30,4 @@ const bookingSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Ensure the model name starts with a capital letter (standard convention)
-module.exports = mongoose.model('Booking', bookingSchema);s
+module.exports = mongoose.model('Booking', bookingSchema);
