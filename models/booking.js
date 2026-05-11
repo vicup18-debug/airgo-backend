@@ -1,36 +1,33 @@
 const mongoose = require('mongoose');
 
 const bookingSchema = new mongoose.Schema({
-    // User & Guest Info
-    userId: { type: String, required: false }, // Optional if guest checkout
-    guestName: { type: String, required: true },
-    guestEmail: { type: String, required: true },
+    // 🟢 UNIVERSAL BOOKING DATA (Matches the Frontend Modal)
+    userId: { type: String, required: true },
+    itemId: { type: String, required: true }, // Works for both Cars and Hotels
+    itemName: { type: String, required: true },
+    itemType: { type: String, enum: ['hotel', 'car'], required: true },
+    partnerId: { type: String, required: true }, // So the Fleet/Hotel Manager gets credited
+    
+    // 🟢 DATES & GUESTS
+    checkIn: { type: String, required: true },
+    checkOut: { type: String, required: true },
+    guests: { type: Number, default: 1 },
+    
+    // 🟢 PRICING (Saved as String to keep the formatting from the frontend)
+    totalPrice: { type: String, required: true }, 
 
-    // Property Details
-    hotelId: { type: String, required: true },
-    hotelName: { type: String, required: true },
-    roomId: { type: String, required: true },
-    nights: { type: Number, required: true, default: 1 },
-
-    // 🟢 AIRGO ESCROW & PAYMENT SYSTEM
-    totalPaid: { type: Number, required: true },
-    refundAmount: { type: Number, required: true }, // Automatically 70% of totalPaid
-    paymentReference: { type: String, required: true }, // From Paystack/Flutterwave
-
-    paymentStatus: {
-        type: String,
-        enum: ['Pending', 'Paid', 'Refunded', 'Disbursed'],
-        default: 'Paid'
-    },
+    // 🟢 AIRGO ESCROW & PAYMENT SYSTEM (Your logic retained)
+    paymentReference: { type: String, required: false }, // Optional for now, required later when Paystack/Flutterwave is added
     escrowHold: {
         type: Boolean,
         default: true // Funds are held by Airgo until Superadmin authorizes payout
     },
     status: {
         type: String,
-        enum: ['Confirmed', 'Cancelled', 'Completed'],
-        default: 'Confirmed'
+        enum: ['Pending Escrow', 'Paid', 'Confirmed', 'Completed', 'Cancelled'],
+        default: 'Pending Escrow'
     }
 }, { timestamps: true });
 
-module.exports = mongoose.model('booking', bookingSchema);
+// Ensure the model name starts with a capital letter (standard convention)
+module.exports = mongoose.model('Booking', bookingSchema);s

@@ -11,7 +11,7 @@ const authRoutes = require('./routes/auth');
 const hotelRoutes = require('./routes/hotels');
 const roomRoutes = require('./routes/rooms');
 const carRoutes = require('./routes/cars');
-const Booking = require('./models/bookings');
+const Booking = require('./models/booking');
 
 // Initialize App
 const app = express();
@@ -43,6 +43,7 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.use(express.json());
+app.use('/api/bookings', require('./routes/booking'));
 
 // ==========================================
 // ⚡ SECURE WEBSOCKETS SETUP
