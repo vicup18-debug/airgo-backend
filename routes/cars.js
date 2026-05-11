@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const Car = require('../models/car');
+const Car = require('../models/cars');
 
 // GET all available cars
 router.get('/', async (req, res) => {
