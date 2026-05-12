@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const User = require('../models/User'); // Ensure capital 'U' matches your model file
+const User = require('../models/user'); // Ensure capital 'U' matches your model file
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
