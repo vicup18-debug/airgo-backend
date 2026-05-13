@@ -9,17 +9,24 @@ const userSchema = new mongoose.Schema({
         enum: ['client', 'partner', 'admin'],
         default: 'client'
     },
-    phoneNumber: String,
-    businessName: String, // For Partners
 
-    // 🟢 NEW: Partner Type (Distinguishes between Hotel and Fleet managers)
+    // 🟢 MADE MANDATORY
+    phoneNumber: { type: String, required: true },
+    idDocumentUrl: { type: String, required: true },
+
+    // 🟢 PARTNER COMPREHENSIVE DATA
+    businessName: String,
+    businessAddress: String,
+    cacNumber: String,
+
+    // Partner Type (Distinguishes between Hotel and Fleet managers)
     partnerType: {
         type: String,
         enum: ['hotel', 'car', 'none'],
         default: 'none'
     },
 
-    // 🟢 NEW: Superadmin "Kill Switch"
+    // Superadmin "Kill Switch"
     isActive: {
         type: Boolean,
         default: true // Superadmin can flip this to false to block access

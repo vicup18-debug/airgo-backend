@@ -5,39 +5,34 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/user'); // Ensure this matches your exact filename
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
+// Inside routes/auth.js
 router.post('/register', async (req, res) => {
     try {
-        // ADDED: businessName and partnerType to catch partner registrations
-        const { name, email, password, phone, role, businessName, partnerType } = req.body;
+        const { name, email, password, phone, role, businessName, partnerType, idDocumentUrl, businessAddress, cacNumber } = req.body;
 
-        // 1. Check if user already exists
+        if (!phone || !idDocumentUrl) {
+            return res.status(400).json({ message: "Phone number and Valid ID are legally required." });
+        }
+
         let user = await User.findOne({ email });
         if (user) return res.status(400).json({ message: "User already exists" });
 
-        // 2. Scramble (Hash) the password
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
-        // 3. Save the new user to MongoDB via Mongoose
         user = new User({
-            name,
-            email,
-            password: hashedPassword,
-            phoneNumber: phone || '',
-            businessName: businessName || '', // Saves business name if they are a partner
-            partnerType: partnerType || 'none', // 🟢 Records Hotel vs Car partner
-            role: role || 'client' // Aligned with the schema default
+            name, email, password: hashedPassword,
+            phoneNumber: phone,
+            idDocumentUrl,
+            businessName: businessName || '',
+            partnerType: partnerType || 'none',
+            businessAddress: businessAddress || '',
+            cacNumber: cacNumber || '',
+            role: role || 'client'
         });
         await user.save();
 
-        res.status(201).json({
-            message: "User created successfully!",
-            userId: user._id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-            isApproved: user.isApproved
-        });
+        res.status(201).json({ message: "User created successfully!", userId: user._id, role: user.role });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
     }
