@@ -2,13 +2,13 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const User = require('../models/user'); // Ensure capital 'U' matches your model file
+const User = require('../models/user'); // Ensure this matches your exact filename
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
     try {
-        // ADDED: businessName to catch partner registrations
-        const { name, email, password, phone, role, businessName } = req.body;
+        // ADDED: businessName and partnerType to catch partner registrations
+        const { name, email, password, phone, role, businessName, partnerType } = req.body;
 
         // 1. Check if user already exists
         let user = await User.findOne({ email });
@@ -25,6 +25,7 @@ router.post('/register', async (req, res) => {
             password: hashedPassword,
             phoneNumber: phone || '',
             businessName: businessName || '', // Saves business name if they are a partner
+            partnerType: partnerType || 'none', // 🟢 Records Hotel vs Car partner
             role: role || 'client' // Aligned with the schema default
         });
         await user.save();
@@ -51,6 +52,11 @@ router.post('/login', async (req, res) => {
         const user = await User.findOne({ email });
         if (!user) return res.status(400).json({ message: "Invalid credentials" });
 
+        // 🟢 THE KILL SWITCH: Block deactivated users from logging in
+        if (user.isActive === false) {
+            return res.status(403).json({ message: "This account has been deactivated by Airgo. Please contact support." });
+        }
+
         // 2. Check if the password matches the scrambled password
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
@@ -60,12 +66,12 @@ router.post('/login', async (req, res) => {
 
         res.status(200).json({
             token,
-            id: user._id, // Added 'id' to map perfectly to your Next.js frontend logic
+            id: user._id,
             userId: user._id,
             name: user.name,
             email: user.email,
             role: user.role,
-            isApproved: user.isApproved // 🟢 CRITICAL: Tells the frontend if the partner is approved
+            isApproved: user.isApproved
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
@@ -97,6 +103,24 @@ router.put('/approve-partner/:id', async (req, res) => {
         ).select('-password');
 
         res.status(200).json(updatedPartner);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 🟢 TOGGLE PARTNER ACTIVE STATUS (Superadmin Kill Switch)
+router.put('/toggle-status/:id', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ message: "User not found" });
+
+        user.isActive = !user.isActive; // Flip the status
+        await user.save();
+
+        res.status(200).json({
+            message: `Partner account has been ${user.isActive ? 'Reactivated' : 'Deactivated'}`,
+            isActive: user.isActive
+        });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
