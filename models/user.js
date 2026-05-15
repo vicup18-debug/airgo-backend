@@ -9,33 +9,34 @@ const userSchema = new mongoose.Schema({
         enum: ['client', 'partner', 'admin'],
         default: 'client'
     },
+    
+    phoneNumber: { type: String, required: true }, 
 
-    // 🟢 MADE MANDATORY
-    phoneNumber: { type: String, required: true },
-    idDocumentUrl: { type: String, required: true },
+    // 🟢 CLIENT VERIFICATION
+    idNumber: String,
+    idDocumentUrl: String, 
 
-    // 🟢 PARTNER COMPREHENSIVE DATA
-    businessName: String,
+    // 🟢 PARTNER VERIFICATION
+    businessName: String, 
     businessAddress: String,
     cacNumber: String,
+    cacCertificateUrl: String, // For Hotels
+    driversLicenseUrl: String, // For Car Rentals
 
-    // Partner Type (Distinguishes between Hotel and Fleet managers)
     partnerType: {
         type: String,
         enum: ['hotel', 'car', 'none'],
         default: 'none'
     },
 
-    // Superadmin "Kill Switch"
     isActive: {
         type: Boolean,
-        default: true // Superadmin can flip this to false to block access
+        default: true
     },
 
     isApproved: {
         type: Boolean,
         default: function () {
-            // Clients and Admins are instantly approved. Partners default to false (Pending).
             return this.role === 'client' || this.role === 'admin' ? true : false;
         }
     },

@@ -5,10 +5,15 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/user'); // Ensure this matches your exact filename
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
-// Inside routes/auth.js
 router.post('/register', async (req, res) => {
     try {
-        const { name, email, password, phone, role, businessName, partnerType, idDocumentUrl, businessAddress, cacNumber } = req.body;
+        // 🟢 FIXED: Added idNumber, cacCertificateUrl, and driversLicenseUrl to the incoming request
+        const {
+            name, email, password, phone, role,
+            businessName, partnerType, businessAddress,
+            idNumber, idDocumentUrl,
+            cacNumber, cacCertificateUrl, driversLicenseUrl
+        } = req.body;
 
         if (!phone || !idDocumentUrl) {
             return res.status(400).json({ message: "Phone number and Valid ID are legally required." });
@@ -20,14 +25,20 @@ router.post('/register', async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
+        // 🟢 FIXED: Added the missing fields to be saved in MongoDB
         user = new User({
-            name, email, password: hashedPassword,
+            name,
+            email,
+            password: hashedPassword,
             phoneNumber: phone,
-            idDocumentUrl,
+            idNumber: idNumber || '',
+            idDocumentUrl: idDocumentUrl || '',
             businessName: businessName || '',
             partnerType: partnerType || 'none',
             businessAddress: businessAddress || '',
             cacNumber: cacNumber || '',
+            cacCertificateUrl: cacCertificateUrl || '',
+            driversLicenseUrl: driversLicenseUrl || '',
             role: role || 'client'
         });
         await user.save();
