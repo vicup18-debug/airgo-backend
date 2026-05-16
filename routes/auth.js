@@ -15,8 +15,14 @@ router.post('/register', async (req, res) => {
             cacNumber, cacCertificateUrl, driversLicenseUrl
         } = req.body;
 
-        if (!phone || !idDocumentUrl) {
-            return res.status(400).json({ message: "Phone number and Valid ID are legally required." });
+        // Inside your router.post('/register', ...)
+        if (!phone) {
+            return res.status(400).json({ message: "Phone number is required." });
+        }
+
+        // 🟢 STRICT CHECK ONLY FOR PARTNERS
+        if (role === 'partner' && !idDocumentUrl && !cacCertificateUrl && !driversLicenseUrl) {
+            return res.status(400).json({ message: "Partners must provide valid verification documents." });
         }
 
         let user = await User.findOne({ email });

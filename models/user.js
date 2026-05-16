@@ -9,12 +9,12 @@ const userSchema = new mongoose.Schema({
         enum: ['client', 'partner', 'admin'],
         default: 'client'
     },
-    
-    phoneNumber: { type: String, required: true }, 
+
+    phoneNumber: { type: String },
 
     // 🟢 CLIENT VERIFICATION
     idNumber: String,
-    idDocumentUrl: String, 
+    idDocumentUrl: String,
 
     // 🟢 PARTNER VERIFICATION
     businessName: String, 
