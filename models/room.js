@@ -1,14 +1,23 @@
 const mongoose = require('mongoose');
 
 const roomSchema = new mongoose.Schema({
-    hotelId: { type: mongoose.Schema.Types.ObjectId, ref: 'hotel', required: true },
-    name: { type: String, required: true }, // 🟢 NEW: Added Name
-    type: { type: String, required: true },
+    // 🟢 Links this specific room category back to the Hotel Partner's account ID
+    partnerId: { type: String, required: true },
+    hotelName: { type: String, required: true },
+
+    // Room category details
+    name: { type: String, required: true }, // e.g., "Presidential Suite", "Executive King"
     pricePerNight: { type: Number, required: true },
-    capacity: { type: String, required: true }, // 🟢 NEW: Added Capacity
-    bed: { type: String, required: true }, // 🟢 NEW: Added Bed
-    status: { type: String, default: 'available' },
-    currentBooker: { type: mongoose.Schema.Types.ObjectId, ref: 'user', default: null }
+    totalAllocated: { type: Number, required: true }, // Total rooms of this tier dedicated to Airgo
+    amenities: { type: String }, // e.g., "High-speed WiFi, Private Pool, Complimentary Champagne"
+    image: { type: String, required: true },
+
+    // 🟢 THE LIVE INVENTORY MATRIX
+    // Tracks exactly how many rooms of this category are booked on any specific date calendar-wide
+    bookedDates: [{
+        date: { type: String }, // Format: "YYYY-MM-DD"
+        count: { type: Number, default: 1 } // Increments per booking on this day
+    }]
 }, { timestamps: true });
 
-module.exports = mongoose.model('room', roomSchema);
+module.exports = mongoose.models.Room || mongoose.model('Room', roomSchema);
