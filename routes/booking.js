@@ -1,11 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const axios = require('axios');
 const nodemailer = require('nodemailer');
 const PDFDocument = require('pdfkit');
-const Booking = require('../models/booking'); // Ensure capital 'B' to match your model filename
+const Booking = require('../models/booking');
+const Room = require('../models/room'); // 🟢 REQUIRED FOR INVENTORY CHECK
 
-// 🟢 MOCK EMAIL TRANSPORT (Replace user/pass with your real Airgo SMTP details)
+// 🟢 MOCK EMAIL TRANSPORT
 const transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
@@ -14,7 +14,7 @@ const transporter = nodemailer.createTransport({
     }
 });
 
-// 🟢 1. GET ALL BOOKINGS (For Superadmin Dashboard)
+// 🟢 1. GET ALL BOOKINGS
 router.get('/', async (req, res) => {
     try {
         const bookings = await Booking.find().sort({ createdAt: -1 });
@@ -34,37 +34,70 @@ router.get('/user/:userId', async (req, res) => {
     }
 });
 
-// 🟢 3. POST: Create Booking, Handle Escrow, & Send PDF Invoice
+// 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
 router.post('/', async (req, res) => {
     try {
-        // We use the unified names matching your frontend payload and unified schema
-        const { userId, itemId, itemName, itemType, partnerId, checkIn, checkOut, guests, totalPrice } = req.body;
+        // 🟢 Merged Payload (Includes new contact details)
+        const {
+            userId, itemId, itemName, itemType, partnerId,
+            checkIn, checkOut, guests, totalPrice, status,
+            clientName, clientEmail, clientPhone, deliveryAddress
+        } = req.body;
 
-        // Strip commas and strings from the incoming price to do math
-        const numericPrice = typeof totalPrice === 'string'
-            ? parseInt(totalPrice.replace(/[^0-9]/g, ''))
-            : totalPrice;
+        // 🛡️ DYNAMIC INVENTORY ENGINE (Prevents Hotel Overbooking)
+        if (itemType === 'hotel') {
+            const selectedTier = await Room.findById(itemId);
+            if (!selectedTier) return res.status(404).json({ message: "Room type invalid." });
 
-        // 🟢 SAVE TO DATABASE (Escrow Hold is True by default in Schema)
+            let d = new Date(checkIn);
+            const endD = new Date(checkOut);
+            let requestedDates = [];
+
+            while (d < endD) {
+                requestedDates.push(d.toISOString().split('T')[0]);
+                d.setDate(d.getDate() + 1);
+            }
+
+            // ATOMIC CHECK: Verify room allocation state day-by-day
+            for (let day of requestedDates) {
+                const dayMatch = selectedTier.bookedDates.find(b => b.date === day);
+                const currentBookedCount = dayMatch ? dayMatch.count : 0;
+
+                if (currentBookedCount >= selectedTier.totalAllocated) {
+                    return res.status(400).json({
+                        message: `Overbooking alert: The ${selectedTier.name} is completely sold out on ${day}.`
+                    });
+                }
+            }
+
+            // UPDATE MATRIX: Increment the daily tracking!
+            for (let day of requestedDates) {
+                const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                if (dayIndex > -1) {
+                    selectedTier.bookedDates[dayIndex].count += 1;
+                } else {
+                    selectedTier.bookedDates.push({ date: day, count: 1 });
+                }
+            }
+            await selectedTier.save();
+        }
+
+        // 🟢 SAVE TO DATABASE (With Contact Info!)
         const newBooking = new Booking({
-            userId,
-            itemId,
-            itemName,
-            itemType,
-            partnerId,
-            checkIn,
-            checkOut,
-            guests,
-            totalPrice: totalPrice, // Save string format for display
-            status: 'Pending Escrow'
+            userId, itemId, itemName, itemType, partnerId,
+            checkIn, checkOut, guests, totalPrice,
+            status: status || 'Pending Escrow',
+            clientName, clientEmail, clientPhone, deliveryAddress
         });
 
         const savedBooking = await newBooking.save();
 
-        // --- OPTIONAL: EMAIL DISPATCH LOGIC ---
-        // I have wrapped the email logic in a try/catch so if you haven't set up your 
-        // real Gmail App Password yet, the booking will still save without crashing the server.
+        // 🟢 PDF GENERATION & EMAIL DISPATCH
         try {
+            const numericPrice = typeof totalPrice === 'string'
+                ? parseInt(totalPrice.replace(/[^0-9]/g, ''))
+                : totalPrice;
+
             const doc = new PDFDocument({ margin: 50 });
             let buffers = [];
             doc.on('data', buffers.push.bind(buffers));
@@ -74,8 +107,9 @@ router.post('/', async (req, res) => {
             doc.fontSize(12).fillColor('#718096').text('Official VAT Invoice & Itinerary', { align: 'center' }).moveDown(2);
 
             doc.fillColor('#1A202C').fontSize(14).text(`Booking Reference: ${savedBooking._id}`);
-            doc.fontSize(12).text(`Property/Asset: ${itemName} (${itemType.toUpperCase()})`);
-            doc.text(`Dates: ${checkIn} to ${checkOut}`);
+            doc.fontSize(12).text(`Client Name: ${clientName || 'Valued Guest'}`);
+            doc.text(`Property/Asset: ${itemName} (${itemType.toUpperCase()})`);
+            doc.text(`Dates: ${new Date(checkIn).toLocaleDateString()} to ${new Date(checkOut).toLocaleDateString()}`);
             doc.moveDown();
 
             doc.fontSize(16).fillColor('#004A99').text(`Total Escrow: NGN ${totalPrice}`);
@@ -90,20 +124,21 @@ router.post('/', async (req, res) => {
             doc.on('end', async () => {
                 const pdfData = Buffer.concat(buffers);
 
-                // Note: We need a way to pass the user's real email from the frontend for this to work perfectly.
-                // For now, it will attempt to send to your default Airgo email.
+                // 🟢 FIXED: Now sends directly to the client's email provided at checkout!
+                const targetEmail = clientEmail || process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+
                 const mailOptions = {
-                    from: '"Airgo Transport" <no-reply@airgo.ng>',
-                    to: process.env.EMAIL_USER || 'airgotravelandtour@gmail.com',
+                    from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                    to: targetEmail,
                     subject: `Airgo Booking Confirmed: ${itemName}`,
-                    text: `Your reservation for ${itemName} is secured in escrow. Find your invoice attached.`,
-                    attachments: [{ filename: `Airgo_Invoice_${savedBooking._id}.pdf`, content: pdfData }]
+                    text: `Hello ${clientName || 'Guest'},\n\nYour reservation for ${itemName} is secured in escrow. Find your official itinerary and invoice attached.\n\nThank you for choosing Airgo.`,
+                    attachments: [{ filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
                 };
 
                 await transporter.sendMail(mailOptions);
             });
         } catch (emailError) {
-            console.log("Booking saved, but PDF/Email failed (likely missing SMTP credentials).", emailError.message);
+            console.log("Booking saved, but PDF/Email failed.", emailError.message);
         }
 
         // 🟢 RESPOND TO FRONTEND IMMEDIATELY

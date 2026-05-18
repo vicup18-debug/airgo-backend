@@ -1,80 +1,58 @@
 const express = require('express');
 const router = express.Router();
-const Booking = require('../models/booking');
-const Room = require('../models/room'); // We need this to check inventory
+const Room = require('../models/room');
 
-// 🟢 1. GET ALL BOOKINGS (For Superadmin & Partner Dashboards)
+// 🟢 1. GET ALL ROOMS (Global Fetch for the Client Search Page)
 router.get('/', async (req, res) => {
     try {
-        const bookings = await Booking.find().sort({ createdAt: -1 });
-        res.status(200).json(bookings);
+        const rooms = await Room.find();
+        res.status(200).json(rooms);
     } catch (error) {
-        res.status(500).json({ message: "Error fetching bookings", error: error.message });
+        res.status(500).json({ message: "Error fetching rooms", error: error.message });
     }
 });
 
-// 🟢 2. CREATE A NEW BOOKING (With Overbooking Protection!)
+// 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', async (req, res) => {
     try {
-        const {
-            userId, itemId, itemName, itemType, partnerId,
-            checkIn, checkOut, guests, totalPrice, status,
-            clientName, clientEmail, clientPhone, deliveryAddress
-        } = req.body;
+        // We strictly pull the fields defined in our new schema
+        const { partnerId, hotelName, name, pricePerNight, totalAllocated, amenities, image } = req.body;
 
-        // 🛡️ DYNAMIC INVENTORY ENGINE: Only run this check if it's a hotel room
-        if (itemType === 'hotel') {
-            const selectedTier = await Room.findById(itemId);
-            if (!selectedTier) return res.status(404).json({ message: "Room type invalid." });
-
-            // Generate an array of all dates within the requested duration range
-            let d = new Date(checkIn);
-            const endD = new Date(checkOut);
-            let requestedDates = [];
-
-            while (d < endD) {
-                requestedDates.push(d.toISOString().split('T')[0]);
-                d.setDate(d.getDate() + 1);
-            }
-
-            // 🟢 ATOMIC CHECK: Verify room allocation state day-by-day
-            for (let day of requestedDates) {
-                const dayMatch = selectedTier.bookedDates.find(b => b.date === day);
-                const currentBookedCount = dayMatch ? dayMatch.count : 0;
-
-                // If the amount of active bookings equals or exceeds the total allowed rooms for Airgo, block it!
-                if (currentBookedCount >= selectedTier.totalAllocated) {
-                    return res.status(400).json({
-                        message: `Overbooking alert: The ${selectedTier.name} is completely occupied on ${day}.`
-                    });
-                }
-            }
-
-            // 🟢 UPDATE MATRIX: Since the room is available, increment the daily tracking!
-            for (let day of requestedDates) {
-                const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
-                if (dayIndex > -1) {
-                    selectedTier.bookedDates[dayIndex].count += 1;
-                } else {
-                    selectedTier.bookedDates.push({ date: day, count: 1 });
-                }
-            }
-            // Save the updated room inventory so nobody else can steal these dates
-            await selectedTier.save();
-        }
-
-        // 🟢 SAVE THE ACTUAL BOOKING WITH CLIENT CONTACT INFO
-        const newBooking = new Booking({
-            userId, itemId, itemName, itemType, partnerId,
-            checkIn, checkOut, guests, totalPrice, status,
-            clientName, clientEmail, clientPhone, deliveryAddress
+        const newRoom = new Room({
+            partnerId,
+            hotelName,
+            name,
+            pricePerNight: Number(pricePerNight),
+            totalAllocated: Number(totalAllocated),
+            amenities,
+            image
         });
 
-        const savedBooking = await newBooking.save();
-        res.status(201).json({ message: "Booking confirmed!", booking: savedBooking });
-
+        const savedRoom = await newRoom.save();
+        res.status(201).json({ message: "Room category published!", room: savedRoom });
     } catch (error) {
-        res.status(500).json({ message: "Error processing booking", error: error.message });
+        res.status(500).json({ message: "Error creating room tier", error: error.message });
+    }
+});
+
+// 🟢 3. GET ALL ROOMS FOR A SPECIFIC PARTNER (Secures the Partner Dashboard Inventory Tab)
+router.get('/partner/:partnerId', async (req, res) => {
+    try {
+        const rooms = await Room.find({ partnerId: req.params.partnerId });
+        res.status(200).json(rooms);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching partner inventory", error: error.message });
+    }
+});
+
+// 🟢 4. GET A SINGLE ROOM BY ID (For the Client Checkout Modal)
+router.get('/:id', async (req, res) => {
+    try {
+        const room = await Room.findById(req.params.id);
+        if (!room) return res.status(404).json({ message: "Room tier not found" });
+        res.status(200).json(room);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching room details", error: error.message });
     }
 });
 
