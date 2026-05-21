@@ -13,8 +13,10 @@ const bookingSchema = new mongoose.Schema({
     checkOut: { type: String, required: true },
     guests: { type: Number, default: 1 },
 
-    // 🟢 PRICING 
-    totalPrice: { type: String, required: true },
+    // 🟢 PRICING & COMMISSION
+    totalPrice: { type: String, required: true }, // Gross Amount paid by client
+    commissionAmount: { type: Number, default: 0 }, // 10% cut
+    netPayout: { type: Number, default: 0 }, // 90% payout to partner
 
     // 🟢 NEW: CLIENT CONTACT & DELIVERY INFO (So partners know where to go!)
     clientName: { type: String },

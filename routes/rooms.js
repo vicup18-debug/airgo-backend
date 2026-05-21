@@ -56,4 +56,18 @@ router.get('/:id', async (req, res) => {
     }
 });
 
+// 🟢 5. UPDATE ROOM ALLOCATION OR DISCOUNT (Partner Dashboard)
+router.put('/:id', async (req, res) => {
+    try {
+        const updates = {};
+        if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
+        if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
+
+        const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
+        res.status(200).json({ message: "Room updated!", room: updatedRoom });
+    } catch (error) {
+        res.status(500).json({ message: "Error updating room", error: error.message });
+    }
+});
+
 module.exports = router;

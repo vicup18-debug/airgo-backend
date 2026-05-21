@@ -2,7 +2,23 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const User = require('../models/user'); // Ensure this matches your exact filename
+const crypto = require('crypto');
+const nodemailer = require('nodemailer');
+const { OAuth2Client } = require('google-auth-library');
+const User = require('../models/user');
+
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+// Configure Email Transporter (Use dummy SMTP or generic for now, user provides their own later)
+const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: process.env.SMTP_PORT || 587,
+    secure: false,
+    auth: {
+        user: process.env.SMTP_USER || "test@example.com",
+        pass: process.env.SMTP_PASS || "password"
+    }
+});
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
@@ -32,6 +48,8 @@ router.post('/register', async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, salt);
 
         // 🟢 FIXED: Added the missing fields to be saved in MongoDB
+        const verificationToken = crypto.randomBytes(32).toString('hex');
+        
         user = new User({
             name,
             email,
@@ -45,11 +63,22 @@ router.post('/register', async (req, res) => {
             cacNumber: cacNumber || '',
             cacCertificateUrl: cacCertificateUrl || '',
             driversLicenseUrl: driversLicenseUrl || '',
-            role: role || 'client'
+            role: role || 'client',
+            verificationToken: verificationToken,
+            verificationTokenExpires: Date.now() + 24 * 3600000 // 24 hours
         });
         await user.save();
 
-        res.status(201).json({ message: "User created successfully!", userId: user._id, role: user.role });
+        // Send email asynchronously (don't block response if SMTP fails in dev)
+        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        transporter.sendMail({
+            from: '"Airgo Security" <security@airgo.ng>',
+            to: user.email,
+            subject: 'Verify your Airgo Account',
+            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
+        }).catch(e => console.log('Mail error (expected if SMTP not configured):', e.message));
+
+        res.status(201).json({ message: "User created successfully! Please check your email to verify.", userId: user._id, role: user.role });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
     }
@@ -67,6 +96,11 @@ router.post('/login', async (req, res) => {
         // 🟢 THE KILL SWITCH: Block deactivated users from logging in
         if (user.isActive === false) {
             return res.status(403).json({ message: "This account has been deactivated by Airgo. Please contact support." });
+        }
+        
+        // 🟢 EMAIL VERIFICATION CHECK
+        if (!user.isEmailVerified && user.role !== 'admin') {
+            return res.status(403).json({ message: "Please verify your email address before logging in." });
         }
 
         // 2. Check if the password matches the scrambled password
@@ -135,6 +169,126 @@ router.put('/toggle-status/:id', async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ error: error.message });
+    }
+});
+
+// ==========================================
+// 🔐 AUTH UPGRADES (Email, Password, Google)
+// ==========================================
+
+router.post('/verify-email', async (req, res) => {
+    try {
+        const { token } = req.body;
+        const user = await User.findOne({ 
+            verificationToken: token,
+            verificationTokenExpires: { $gt: Date.now() }
+        });
+        if (!user) return res.status(400).json({ message: "Invalid or expired token." });
+        
+        user.isEmailVerified = true;
+        user.verificationToken = undefined;
+        user.verificationTokenExpires = undefined;
+        await user.save();
+        
+        res.status(200).json({ message: "Email verified successfully." });
+    } catch (error) {
+        res.status(500).json({ message: "Server error." });
+    }
+});
+
+router.post('/forgot-password', async (req, res) => {
+    try {
+        const { email } = req.body;
+        const user = await User.findOne({ email });
+        if (!user) return res.status(404).json({ message: "No account found with this email." });
+
+        const resetToken = crypto.randomBytes(32).toString('hex');
+        user.resetPasswordToken = resetToken;
+        user.resetPasswordExpires = Date.now() + 3600000; // 1 hour
+        await user.save();
+
+        const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
+        transporter.sendMail({
+            from: '"Airgo Security" <security@airgo.ng>',
+            to: user.email,
+            subject: 'Password Reset Request',
+            html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
+        }).catch(() => {});
+
+        res.status(200).json({ message: "Password reset link sent to your email." });
+    } catch (error) {
+        res.status(500).json({ message: "Server error." });
+    }
+});
+
+router.post('/reset-password', async (req, res) => {
+    try {
+        const { token, newPassword } = req.body;
+        const user = await User.findOne({ 
+            resetPasswordToken: token,
+            resetPasswordExpires: { $gt: Date.now() }
+        });
+        if (!user) return res.status(400).json({ message: "Invalid or expired token." });
+
+        const salt = await bcrypt.genSalt(10);
+        user.password = await bcrypt.hash(newPassword, salt);
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+
+        res.status(200).json({ message: "Password successfully reset." });
+    } catch (error) {
+        res.status(500).json({ message: "Server error." });
+    }
+});
+
+router.post('/google', async (req, res) => {
+    try {
+        const { credential } = req.body;
+        const ticket = await googleClient.verifyIdToken({
+            idToken: credential,
+            audience: process.env.GOOGLE_CLIENT_ID,
+        });
+        const payload = ticket.getPayload();
+        const email = payload.email;
+        const name = payload.name;
+        
+        let user = await User.findOne({ email });
+        let isLinked = false;
+        
+        if (user) {
+            isLinked = true;
+            user.isEmailVerified = true;
+            await user.save();
+        } else {
+            const randomPass = crypto.randomBytes(16).toString('hex');
+            const salt = await bcrypt.genSalt(10);
+            const hashedPassword = await bcrypt.hash(randomPass, salt);
+            
+            user = new User({
+                name,
+                email,
+                password: hashedPassword,
+                isEmailVerified: true,
+                role: 'client'
+            });
+            await user.save();
+        }
+
+        const token = jwt.sign({ userId: user._id }, 'soma_concepts_secret_key', { expiresIn: '7d' });
+        
+        res.status(200).json({
+            token,
+            id: user._id,
+            userId: user._id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            isApproved: user.isApproved,
+            isLinked
+        });
+    } catch (error) {
+        res.status(400).json({ message: "Google Sign-In failed.", error: error.message });
     }
 });
 

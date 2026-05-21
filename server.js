@@ -42,7 +42,12 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-app.use(express.json());
+// Need raw body for Paystack Webhook Signature Verification
+app.use(express.json({
+    verify: (req, res, buf) => {
+        req.rawBody = buf;
+    }
+}));
 app.use('/api/bookings', require('./routes/booking'));
 
 // ==========================================
@@ -79,6 +84,12 @@ app.get('/', (req, res) => {
 app.post('/api/bookings', async (req, res) => {
     try {
         const newBooking = new Booking(req.body);
+        
+        // Calculate transparent commission
+        const gross = parseFloat(req.body.totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
+        newBooking.commissionAmount = gross * 0.10;
+        newBooking.netPayout = gross * 0.90;
+
         await newBooking.save();
 
         // Emit real-time alert for the dashboard
@@ -90,6 +101,37 @@ app.post('/api/bookings', async (req, res) => {
         res.status(201).json(newBooking);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 💳 PAYSTACK WEBHOOK
+// ==========================================
+const crypto = require('crypto');
+app.post('/api/payments/webhook', async (req, res) => {
+    try {
+        const secret = process.env.PAYSTACK_SECRET_KEY;
+        const hash = crypto.createHmac('sha512', secret).update(req.rawBody).digest('hex');
+
+        if (hash === req.headers['x-paystack-signature']) {
+            const event = req.body;
+            if (event.event === 'charge.success') {
+                const reference = event.data.reference;
+                const bookingId = event.data.metadata?.bookingId;
+                
+                if (bookingId) {
+                    await Booking.findByIdAndUpdate(bookingId, { 
+                        status: 'Paid',
+                        paymentReference: reference 
+                    });
+                    console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
+                }
+            }
+        }
+        res.sendStatus(200);
+    } catch (error) {
+        console.error('Webhook Error:', error);
+        res.sendStatus(500);
     }
 });
 

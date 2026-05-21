@@ -33,4 +33,18 @@ router.delete('/:id', async (req, res) => {
     }
 });
 
+// UPDATE CAR ALLOCATION OR DISCOUNT
+router.put('/:id', async (req, res) => {
+    try {
+        const updates = {};
+        if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
+        if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
+
+        const updatedCar = await Car.findByIdAndUpdate(req.params.id, updates, { new: true });
+        res.status(200).json({ message: "Car updated!", car: updatedCar });
+    } catch (error) {
+        res.status(500).json({ message: "Error updating car", error: error.message });
+    }
+});
+
 module.exports = router;

@@ -7,6 +7,8 @@ const carSchema = new mongoose.Schema({
     image: { type: String, required: true },
     capacity: String,
     features: String,
+    totalAllocated: { type: Number, default: 1 }, // 🟢 NEW: +/- allocation for cars
+    discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     available: { type: Boolean, default: true },
     partnerId: { type: String, default: 'admin' } // Identifies who owns the car
 }, { timestamps: true });

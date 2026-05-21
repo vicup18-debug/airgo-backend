@@ -9,6 +9,7 @@ const roomSchema = new mongoose.Schema({
     name: { type: String, required: true }, // e.g., "Presidential Suite", "Executive King"
     pricePerNight: { type: Number, required: true },
     totalAllocated: { type: Number, required: true }, // Total rooms of this tier dedicated to Airgo
+    discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     amenities: { type: String }, // e.g., "High-speed WiFi, Private Pool, Complimentary Champagne"
     image: { type: String, required: true },
 
