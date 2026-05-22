@@ -4,6 +4,7 @@ const roomSchema = new mongoose.Schema({
     // 🟢 Links this specific room category back to the Hotel Partner's account ID
     partnerId: { type: String, required: true },
     hotelName: { type: String, required: true },
+    hotelAddress: { type: String }, // 🟢 NEW: Hotel brief address
 
     // Room category details
     name: { type: String, required: true }, // e.g., "Presidential Suite", "Executive King"

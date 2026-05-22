@@ -16,11 +16,12 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
     try {
         // We strictly pull the fields defined in our new schema
-        const { partnerId, hotelName, name, pricePerNight, totalAllocated, amenities, image } = req.body;
+        const { partnerId, hotelName, hotelAddress, name, pricePerNight, totalAllocated, amenities, image } = req.body;
 
         const newRoom = new Room({
             partnerId,
             hotelName,
+            hotelAddress,
             name,
             pricePerNight: Number(pricePerNight),
             totalAllocated: Number(totalAllocated),

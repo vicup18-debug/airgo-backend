@@ -9,16 +9,53 @@ const User = require('../models/user');
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-// Configure Email Transporter (Use dummy SMTP or generic for now, user provides their own later)
-const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST || "smtp.gmail.com",
-    port: process.env.SMTP_PORT || 587,
-    secure: false,
-    auth: {
-        user: process.env.SMTP_USER || "test@example.com",
-        pass: process.env.SMTP_PASS || "password"
+let transporter;
+
+async function initMailer() {
+    if (process.env.SMTP_HOST) {
+        transporter = nodemailer.createTransport({
+            host: process.env.SMTP_HOST,
+            port: process.env.SMTP_PORT || 587,
+            secure: false,
+            auth: {
+                user: process.env.SMTP_USER,
+                pass: process.env.SMTP_PASS
+            }
+        });
+    } else {
+        const testAccount = await nodemailer.createTestAccount();
+        transporter = nodemailer.createTransport({
+            host: "smtp.ethereal.email",
+            port: 587,
+            secure: false,
+            auth: {
+                user: testAccount.user,
+                pass: testAccount.pass
+            }
+        });
+        console.log("🟢 Ethereal Email Ready. Preview URLs will be logged below.");
     }
-});
+}
+initMailer();
+
+async function sendMailWithPreview(mailOptions) {
+    if (!transporter) {
+        console.log("Mail error: Transporter not ready yet.");
+        return;
+    }
+    try {
+        const info = await transporter.sendMail(mailOptions);
+        console.log("======================================");
+        console.log(`✉️ Email sent: ${info.messageId}`);
+        const previewUrl = nodemailer.getTestMessageUrl(info);
+        if (previewUrl) {
+            console.log(`🔗 Preview URL: ${previewUrl}`);
+        }
+        console.log("======================================");
+    } catch (e) {
+        console.log('Mail error:', e.message);
+    }
+}
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
@@ -37,8 +74,19 @@ router.post('/register', async (req, res) => {
         }
 
         // 🟢 STRICT CHECK ONLY FOR PARTNERS
-        if (role === 'partner' && !idDocumentUrl && !cacCertificateUrl && !driversLicenseUrl) {
-            return res.status(400).json({ message: "Partners must provide valid verification documents." });
+        if (role === 'partner') {
+            if (!businessAddress) {
+                return res.status(400).json({ message: "Business address is required." });
+            }
+            if (partnerType === 'hotel') {
+                if (!cacNumber || !cacCertificateUrl) {
+                    return res.status(400).json({ message: "Hotels must provide CAC number and certificate." });
+                }
+            } else if (partnerType === 'car') {
+                if (!driversLicenseUrl) {
+                    return res.status(400).json({ message: "Car rentals must provide a Driver's License." });
+                }
+            }
         }
 
         let user = await User.findOne({ email });
@@ -71,12 +119,12 @@ router.post('/register', async (req, res) => {
 
         // Send email asynchronously (don't block response if SMTP fails in dev)
         const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
-        transporter.sendMail({
+        sendMailWithPreview({
             from: '"Airgo Security" <security@airgo.ng>',
             to: user.email,
             subject: 'Verify your Airgo Account',
             html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
-        }).catch(e => console.log('Mail error (expected if SMTP not configured):', e.message));
+        });
 
         res.status(201).json({ message: "User created successfully! Please check your email to verify.", userId: user._id, role: user.role });
     } catch (error) {
@@ -208,12 +256,12 @@ router.post('/forgot-password', async (req, res) => {
         await user.save();
 
         const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
-        transporter.sendMail({
+        sendMailWithPreview({
             from: '"Airgo Security" <security@airgo.ng>',
             to: user.email,
             subject: 'Password Reset Request',
             html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
-        }).catch(() => {});
+        });
 
         res.status(200).json({ message: "Password reset link sent to your email." });
     } catch (error) {
