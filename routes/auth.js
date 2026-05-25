@@ -12,7 +12,19 @@ const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 let transporter;
 
 async function initMailer() {
-    if (process.env.SMTP_HOST) {
+    const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+    const emailPass = process.env.EMAIL_PASS;
+
+    if (emailPass) {
+        transporter = nodemailer.createTransport({
+            service: 'gmail',
+            auth: {
+                user: emailUser,
+                pass: emailPass
+            }
+        });
+        console.log(`🟢 Gmail SMTP Mailer Ready for ${emailUser}`);
+    } else if (process.env.SMTP_HOST) {
         transporter = nodemailer.createTransport({
             host: process.env.SMTP_HOST,
             port: process.env.SMTP_PORT || 587,
@@ -22,6 +34,7 @@ async function initMailer() {
                 pass: process.env.SMTP_PASS
             }
         });
+        console.log(`🟢 Custom SMTP Mailer Ready for ${process.env.SMTP_USER}`);
     } else {
         const testAccount = await nodemailer.createTestAccount();
         transporter = nodemailer.createTransport({
@@ -119,8 +132,9 @@ router.post('/register', async (req, res) => {
 
         // Send email asynchronously (don't block response if SMTP fails in dev)
         const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
         sendMailWithPreview({
-            from: '"Airgo Security" <security@airgo.ng>',
+            from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Verify your Airgo Account',
             html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
@@ -256,8 +270,9 @@ router.post('/forgot-password', async (req, res) => {
         await user.save();
 
         const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
+        const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
         sendMailWithPreview({
-            from: '"Airgo Security" <security@airgo.ng>',
+            from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Password Reset Request',
             html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
