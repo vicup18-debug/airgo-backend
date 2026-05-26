@@ -175,7 +175,7 @@ router.post('/login', async (req, res) => {
         if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
 
         // 3. Create a secure token (VIP Pass)
-        const token = jwt.sign({ userId: user._id }, 'soma_concepts_secret_key', { expiresIn: '7d' });
+        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'soma_concepts_secret_key', { expiresIn: '7d' });
 
         res.status(200).json({
             token,
@@ -371,7 +371,7 @@ router.post('/google', async (req, res) => {
             await user.save();
         }
 
-        const token = jwt.sign({ userId: user._id }, 'soma_concepts_secret_key', { expiresIn: '7d' });
+        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'soma_concepts_secret_key', { expiresIn: '7d' });
         
         res.status(200).json({
             token,
