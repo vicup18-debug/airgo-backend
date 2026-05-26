@@ -157,10 +157,14 @@ router.post('/', async (req, res) => {
 // 🟢 4. PUT: Update Booking Status (e.g. Disburse/Paid Out)
 router.put('/:id/status', async (req, res) => {
     try {
-        const { status } = req.body;
+        const { status, paymentReference } = req.body;
+        const updateFields = { status };
+        if (paymentReference) {
+            updateFields.paymentReference = paymentReference;
+        }
         const updatedBooking = await Booking.findByIdAndUpdate(
             req.params.id,
-            { status: status },
+            updateFields,
             { new: true }
         );
         if (!updatedBooking) {
