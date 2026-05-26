@@ -12,7 +12,7 @@ const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 let transporter;
 
 async function initMailer() {
-    const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+    const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
     const emailPass = process.env.EMAIL_PASS;
 
     if (emailPass) {
@@ -132,7 +132,7 @@ router.post('/register', async (req, res) => {
 
         // Send email asynchronously (don't block response if SMTP fails in dev)
         const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
-        const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
@@ -304,7 +304,7 @@ router.post('/forgot-password', async (req, res) => {
         await user.save();
 
         const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
-        const emailUser = process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,

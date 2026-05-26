@@ -9,7 +9,7 @@ const Room = require('../models/room'); // 🟢 REQUIRED FOR INVENTORY CHECK
 const transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
-        user: process.env.EMAIL_USER || 'airgotravelandtour@gmail.com',
+        user: process.env.EMAIL_USER || 'vicup18@gmail.com',
         pass: process.env.EMAIL_PASS || 'your-app-password-here'
     }
 });
@@ -125,7 +125,7 @@ router.post('/', async (req, res) => {
                 const pdfData = Buffer.concat(buffers);
 
                 // 🟢 FIXED: Now sends directly to the client's email provided at checkout!
-                const targetEmail = clientEmail || process.env.EMAIL_USER || 'airgotravelandtour@gmail.com';
+                const targetEmail = clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
 
                 const mailOptions = {
                     from: '"Airgo Concierge" <no-reply@airgo.ng>',
