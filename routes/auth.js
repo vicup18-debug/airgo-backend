@@ -184,7 +184,8 @@ router.post('/login', async (req, res) => {
             name: user.name,
             email: user.email,
             role: user.role,
-            isApproved: user.isApproved
+            isApproved: user.isApproved,
+            partnerType: user.partnerType
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
