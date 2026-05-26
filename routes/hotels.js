@@ -5,7 +5,14 @@ const Hotel = require('../models/hotel');
 // GET all available hotels
 router.get('/', async (req, res) => {
     try {
-        const hotels = await Hotel.find({ availableRooms: { $gt: 0 } }).sort({ createdAt: -1 });
+        const User = require('../models/user');
+        const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
+        const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
+
+        const hotels = await Hotel.find({ 
+            availableRooms: { $gt: 0 },
+            partnerId: { $nin: deletedPartnerIds }
+        }).sort({ createdAt: -1 });
         res.status(200).json(hotels);
     } catch (err) {
         res.status(500).json({ error: err.message });

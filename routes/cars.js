@@ -5,7 +5,14 @@ const Car = require('../models/cars');
 // GET all available cars
 router.get('/', async (req, res) => {
     try {
-        const cars = await Car.find({ available: true }).sort({ createdAt: -1 });
+        const User = require('../models/user');
+        const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
+        const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
+
+        const cars = await Car.find({ 
+            available: true,
+            partnerId: { $nin: deletedPartnerIds }
+        }).sort({ createdAt: -1 });
         res.status(200).json(cars);
     } catch (err) {
         res.status(500).json({ error: err.message });

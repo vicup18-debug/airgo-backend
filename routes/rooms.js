@@ -5,7 +5,11 @@ const Room = require('../models/room');
 // 🟢 1. GET ALL ROOMS (Global Fetch for the Client Search Page)
 router.get('/', async (req, res) => {
     try {
-        const rooms = await Room.find();
+        const User = require('../models/user');
+        const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
+        const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
+
+        const rooms = await Room.find({ partnerId: { $nin: deletedPartnerIds } });
         res.status(200).json(rooms);
     } catch (error) {
         res.status(500).json({ message: "Error fetching rooms", error: error.message });

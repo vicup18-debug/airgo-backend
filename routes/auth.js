@@ -159,6 +159,11 @@ router.post('/login', async (req, res) => {
         if (user.isActive === false) {
             return res.status(403).json({ message: "This account has been deactivated by Airgo. Please contact support." });
         }
+
+        // Block soft-deleted users from logging in
+        if (user.isDeleted === true) {
+            return res.status(403).json({ message: "This account has been deleted. Please contact support." });
+        }
         
         // 🟢 EMAIL VERIFICATION CHECK
         if (!user.isEmailVerified && user.role !== 'admin') {
@@ -229,6 +234,34 @@ router.put('/toggle-status/:id', async (req, res) => {
             message: `Partner account has been ${user.isActive ? 'Reactivated' : 'Deactivated'}`,
             isActive: user.isActive
         });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 🟢 DELETE A PARTNER (Soft Delete)
+router.put('/delete-partner/:id', async (req, res) => {
+    try {
+        const updatedPartner = await User.findByIdAndUpdate(
+            req.params.id,
+            { isDeleted: true },
+            { new: true }
+        ).select('-password');
+        res.status(200).json(updatedPartner);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 🟢 RESTORE A PARTNER (Add back / Soft Restore)
+router.put('/restore-partner/:id', async (req, res) => {
+    try {
+        const updatedPartner = await User.findByIdAndUpdate(
+            req.params.id,
+            { isDeleted: false },
+            { new: true }
+        ).select('-password');
+        res.status(200).json(updatedPartner);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }

@@ -47,6 +47,7 @@ const userSchema = new mongoose.Schema({
     verificationTokenExpires: { type: Date },
     resetPasswordToken: { type: String },
     resetPasswordExpires: { type: Date },
+    isDeleted: { type: Boolean, default: false },
 
     createdAt: { type: Date, default: Date.now }
 });
