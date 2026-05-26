@@ -29,8 +29,14 @@ async function resetDatabase() {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash('Password123!', salt);
 
+        const adminId = new mongoose.Types.ObjectId();
+        const hotelPartnerId = new mongoose.Types.ObjectId();
+        const carPartnerId = new mongoose.Types.ObjectId();
+        const clientId = new mongoose.Types.ObjectId();
+
         // Admin User
         const adminUser = new User({
+            _id: adminId,
             name: 'Airgo Administrator',
             email: 'admin@airgo.ng',
             password: hashedPassword,
@@ -43,6 +49,7 @@ async function resetDatabase() {
 
         // Partner User (Hotel Partner)
         const hotelPartner = new User({
+            _id: hotelPartnerId,
             name: 'Elite Hotel Partner',
             email: 'hotelpartner@airgo.ng',
             password: hashedPassword,
@@ -60,6 +67,7 @@ async function resetDatabase() {
 
         // Partner User (Car Rental Partner)
         const carPartner = new User({
+            _id: carPartnerId,
             name: 'Apex Car Rental Partner',
             email: 'carpartner@airgo.ng',
             password: hashedPassword,
@@ -76,6 +84,7 @@ async function resetDatabase() {
 
         // Client User
         const clientUser = new User({
+            _id: clientId,
             name: 'John Doe',
             email: 'client@airgo.ng',
             password: hashedPassword,
@@ -92,6 +101,53 @@ async function resetDatabase() {
         await clientUser.save();
 
         console.log('✅ Default users seeded successfully.');
+
+        // 3. Seed default Hotel
+        console.log('🏨 Seeding default Hotel...');
+        const defaultHotel = new Hotel({
+            name: 'Sheraton Lagos Hotel',
+            location: '30 Mobolaji Bank Anthony Way, Ikeja, Lagos',
+            pricePerNight: 120000,
+            image: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
+            amenities: 'WiFi, Pool, Gym, Free Breakfast',
+            availableRooms: 5,
+            partnerId: hotelPartnerId.toString()
+        });
+        await defaultHotel.save();
+
+        // 4. Seed default Room for that Hotel
+        console.log('🏨 Seeding default Room category...');
+        const defaultRoom = new Room({
+            partnerId: hotelPartnerId.toString(),
+            hotelName: 'Sheraton Lagos Hotel',
+            hotelAddress: '30 Mobolaji Bank Anthony Way, Ikeja, Lagos',
+            name: 'Deluxe Suite',
+            pricePerNight: 120000,
+            totalAllocated: 5,
+            amenities: 'King Bed, Ocean View, High-speed WiFi, Minibar',
+            image: 'https://images.unsplash.com/photo-1582719478250-c89cae4db85b?auto=format&fit=crop&w=800&q=80',
+            bookedDates: []
+        });
+        await defaultRoom.save();
+
+        // 5. Seed default Car
+        console.log('🚘 Seeding default Car...');
+        const defaultCar = new Car({
+            name: 'Mercedes-Benz G-Wagon G63',
+            type: 'SUV',
+            price: 350000,
+            image: 'https://images.unsplash.com/photo-1520050206274-a1ae446cb3cc?auto=format&fit=crop&w=800&q=80',
+            images: ['https://images.unsplash.com/photo-1520050206274-a1ae446cb3cc?auto=format&fit=crop&w=800&q=80'],
+            capacity: '5',
+            features: 'Chauffeur Driven, V8 Biturbo, Leather Interior',
+            totalAllocated: 2,
+            available: true,
+            partnerId: carPartnerId.toString()
+        });
+        await defaultCar.save();
+
+        console.log('✅ Relational seed data created successfully.');
+
         console.log('\n==================================================');
         console.log('🎉 DATABASE RESET & SEED COMPLETE');
         console.log('==================================================');
@@ -104,10 +160,12 @@ async function resetDatabase() {
         console.log('🏨 HOTEL PARTNER:');
         console.log('   Email:    hotelpartner@airgo.ng');
         console.log('   Password: Password123!');
+        console.log('   Seeded Hotel: Sheraton Lagos Hotel');
         console.log('--------------------------------------------------');
         console.log('🚗 CAR PARTNER:');
         console.log('   Email:    carpartner@airgo.ng');
         console.log('   Password: Password123!');
+        console.log('   Seeded Car: Mercedes-Benz G-Wagon G63');
         console.log('--------------------------------------------------');
         console.log('👤 CLIENT:');
         console.log('   Email:    client@airgo.ng');
