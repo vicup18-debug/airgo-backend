@@ -7,7 +7,9 @@ const Room = require('../models/room'); // 🟢 REQUIRED FOR INVENTORY CHECK
 
 // 🟢 MOCK EMAIL TRANSPORT
 const transporter = nodemailer.createTransport({
-    service: 'gmail',
+    host: 'smtp.gmail.com',
+    port: 587,
+    secure: false,
     auth: {
         user: process.env.EMAIL_USER || 'vicup18@gmail.com',
         pass: process.env.EMAIL_PASS || 'your-app-password-here'

@@ -17,7 +17,9 @@ async function initMailer() {
 
     if (emailPass) {
         transporter = nodemailer.createTransport({
-            service: 'gmail',
+            host: 'smtp.gmail.com',
+            port: 587,
+            secure: false,
             auth: {
                 user: emailUser,
                 pass: emailPass
@@ -52,6 +54,30 @@ async function initMailer() {
 initMailer();
 
 async function sendMailWithPreview(mailOptions) {
+    // 🟢 RESEND HTTPS API BYPASS (Bypasses Render/Hosting SMTP port blocks)
+    if (process.env.RESEND_API_KEY) {
+        try {
+            const axios = require('axios');
+            console.log("🔄 Sending email via Resend HTTPS API (Port 443)...");
+            const response = await axios.post('https://api.resend.com/emails', {
+                from: mailOptions.from || `"Airgo Security" <no-reply@airgo.ng>`,
+                to: mailOptions.to,
+                subject: mailOptions.subject,
+                html: mailOptions.html,
+                text: mailOptions.text
+            }, {
+                headers: {
+                    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                    'Content-Type': 'application/json'
+                }
+            });
+            console.log(`✅ Email sent via Resend API: ${response.data.id}`);
+            return;
+        } catch (apiError) {
+            console.log("❌ Resend API Error:", apiError.response?.data || apiError.message);
+        }
+    }
+
     if (!transporter) {
         console.log("Mail error: Transporter not ready yet.");
         return;
