@@ -137,6 +137,33 @@ router.post('/', async (req, res) => {
                     attachments: [{ filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
                 };
 
+                // 🟢 RESEND HTTPS API BYPASS (Bypasses Render/Hosting SMTP port blocks)
+                if (process.env.RESEND_API_KEY) {
+                    try {
+                        const axios = require('axios');
+                        console.log("🔄 Sending booking email via Resend HTTPS API...");
+                        await axios.post('https://api.resend.com/emails', {
+                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
+                            to: mailOptions.to,
+                            subject: mailOptions.subject,
+                            text: mailOptions.text,
+                            attachments: [{
+                                filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`,
+                                content: pdfData.toString('base64')
+                            }]
+                        }, {
+                            headers: {
+                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                'Content-Type': 'application/json'
+                            }
+                        });
+                        console.log("✅ Booking email sent via Resend API");
+                        return;
+                    } catch (apiError) {
+                        console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
+                    }
+                }
+
                 await transporter.sendMail(mailOptions);
             });
         } catch (emailError) {

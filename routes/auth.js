@@ -60,7 +60,7 @@ async function sendMailWithPreview(mailOptions) {
             const axios = require('axios');
             console.log("🔄 Sending email via Resend HTTPS API (Port 443)...");
             const response = await axios.post('https://api.resend.com/emails', {
-                from: mailOptions.from || `"Airgo Security" <no-reply@airgo.ng>`,
+                from: process.env.RESEND_FROM_EMAIL || mailOptions.from || `"Airgo Security" <no-reply@airgo.ng>`,
                 to: mailOptions.to,
                 subject: mailOptions.subject,
                 html: mailOptions.html,
