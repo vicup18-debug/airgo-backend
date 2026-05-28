@@ -190,6 +190,11 @@ router.post('/login', async (req, res) => {
         if (user.isDeleted === true) {
             return res.status(403).json({ message: "This account has been deleted. Please contact support." });
         }
+
+        // Block unapproved partners from logging in
+        if (user.role === 'partner' && user.isApproved === false) {
+            return res.status(403).json({ message: "Your partner registration is pending approval by the Superadmin. You will receive an email once approved." });
+        }
         
         // 🟢 EMAIL VERIFICATION CHECK
         if (!user.isEmailVerified && user.role !== 'admin') {
