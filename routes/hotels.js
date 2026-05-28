@@ -33,8 +33,15 @@ router.post('/', async (req, res) => {
 // DELETE a hotel
 router.delete('/:id', async (req, res) => {
     try {
-        await Hotel.findByIdAndDelete(req.params.id);
-        res.status(200).json({ message: 'Hotel removed successfully' });
+        const hotel = await Hotel.findById(req.params.id);
+        if (hotel) {
+            const Room = require('../models/room');
+            await Room.deleteMany({ hotelName: hotel.name, partnerId: hotel.partnerId });
+            await Hotel.findByIdAndDelete(req.params.id);
+            res.status(200).json({ message: 'Hotel and matching room categories removed successfully' });
+        } else {
+            res.status(404).json({ message: 'Hotel not found' });
+        }
     } catch (err) {
         res.status(500).json({ error: err.message });
     }

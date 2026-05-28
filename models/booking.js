@@ -32,8 +32,7 @@ const bookingSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        // Added 'Paid Out' to match your Superadmin Dashboard logic!
-        enum: ['Pending Escrow', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Cancelled'],
+        enum: ['Pending Escrow', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Cancelled'],
         default: 'Pending Escrow'
     },
 
