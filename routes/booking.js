@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const nodemailer = require('nodemailer');
 const PDFDocument = require('pdfkit');
+const jwt = require('jsonwebtoken');
+const User = require('../models/user');
 const Booking = require('../models/booking');
 const Room = require('../models/room'); 
 const Car = require('../models/cars'); 
@@ -101,12 +103,67 @@ function generatePremiumPDF(booking, doc) {
     doc.text('For assistance, contact official concierge hotlines or dispatch services: support@airgo.ng', 50, y + 12, { align: 'center', width: doc.page.width - 100 });
 }
 
+// Helper to get authenticated user from authorization header
+async function getAuthUser(req) {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return null;
+        }
+        const token = authHeader.split(' ')[1];
+        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (!decoded || !decoded.userId) {
+            return null;
+        }
+        return await User.findById(decoded.userId);
+    } catch (err) {
+        return null;
+    }
+}
+
 // 🟢 1. GET ALL BOOKINGS
 router.get('/', async (req, res) => {
     try {
-        const bookings = await Booking.find().sort({ createdAt: -1 });
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        let query = {};
+        let redact = false;
+
+        if (user.role === 'admin') {
+            // Superadmin sees all bookings with full details
+            query = {};
+        } else if (user.role === 'partner') {
+            // Partner sees only their bookings, and client details are redacted
+            const secureId = user._id.toString();
+            query = { partnerId: secureId };
+            redact = true;
+        } else {
+            // Clients see only their bookings (full details are okay for their own bookings)
+            const secureId = user._id.toString();
+            query = { userId: secureId };
+        }
+
+        let bookings = await Booking.find(query).sort({ createdAt: -1 });
+
+        if (redact) {
+            // Redact client details for partners
+            bookings = bookings.map(booking => {
+                const b = booking.toObject();
+                b.clientName = 'Redacted for Privacy';
+                b.clientEmail = 'Redacted for Privacy';
+                b.clientPhone = 'Redacted for Privacy';
+                b.deliveryAddress = 'Redacted for Privacy';
+                return b;
+            });
+        }
+
         res.status(200).json(bookings);
     } catch (error) {
+        console.error("Error fetching all bookings:", error);
         res.status(500).json({ message: "Error fetching all bookings" });
     }
 });
@@ -114,7 +171,20 @@ router.get('/', async (req, res) => {
 // 🟢 2. GET BOOKINGS FOR SPECIFIC CLIENT/PARTNER
 router.get('/user/:userId', async (req, res) => {
     try {
-        const bookings = await Booking.find({ userId: req.params.userId }).sort({ createdAt: -1 });
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        // Authorize access: admin can view any user's bookings, clients can view only their own bookings
+        const requestedUserId = req.params.userId;
+        const currentUserId = user._id.toString();
+
+        if (user.role !== 'admin' && currentUserId !== requestedUserId) {
+            return res.status(403).json({ message: "Forbidden. Access to other users' bookings is restricted." });
+        }
+
+        const bookings = await Booking.find({ userId: requestedUserId }).sort({ createdAt: -1 });
         res.status(200).json(bookings);
     } catch (error) {
         res.status(500).json({ message: "Error fetching user bookings" });
@@ -130,10 +200,21 @@ router.post('/', async (req, res) => {
             clientName, clientEmail, clientPhone, deliveryAddress
         } = req.body;
 
-        // 🛡️ DYNAMIC INVENTORY ENGINE (Prevents Hotel Overbooking)
+        let computedPrice = 0;
+        const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
+        const activeDays = days > 0 ? days : 1;
+
+        // 🛡️ DYNAMIC INVENTORY ENGINE (Prevents Hotel Overbooking) & PRICE RECALCULATION
         if (itemType === 'hotel') {
-            const selectedTier = await Room.findById(itemId);
-            if (!selectedTier) return res.status(404).json({ message: "Room type invalid." });
+            const selectedRoom = await Room.findById(itemId);
+            if (!selectedRoom) return res.status(404).json({ message: "Room type invalid." });
+
+            const rawPrice = typeof selectedRoom.pricePerNight === 'string'
+                ? parseInt(selectedRoom.pricePerNight.replace(/\D/g, ''))
+                : selectedRoom.pricePerNight || 0;
+            const discount = selectedRoom.discountPercentage || 0;
+            const discountedRate = Math.round(rawPrice * (1 - discount / 100));
+            computedPrice = discountedRate * activeDays;
 
             let d = new Date(checkIn);
             const endD = new Date(checkOut);
@@ -146,29 +227,36 @@ router.post('/', async (req, res) => {
 
             // ATOMIC CHECK: Verify room allocation state day-by-day
             for (let day of requestedDates) {
-                const dayMatch = selectedTier.bookedDates.find(b => b.date === day);
+                const dayMatch = selectedRoom.bookedDates.find(b => b.date === day);
                 const currentBookedCount = dayMatch ? dayMatch.count : 0;
 
-                if (currentBookedCount >= selectedTier.totalAllocated) {
+                if (currentBookedCount >= selectedRoom.totalAllocated) {
                     return res.status(400).json({
-                        message: `Overbooking alert: The ${selectedTier.name} is completely sold out on ${day}.`
+                        message: `Overbooking alert: The ${selectedRoom.name} is completely sold out on ${day}.`
                     });
                 }
             }
 
             // UPDATE MATRIX: Increment the daily tracking!
             for (let day of requestedDates) {
-                const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                const dayIndex = selectedRoom.bookedDates.findIndex(b => b.date === day);
                 if (dayIndex > -1) {
-                    selectedTier.bookedDates[dayIndex].count += 1;
+                    selectedRoom.bookedDates[dayIndex].count += 1;
                 } else {
-                    selectedTier.bookedDates.push({ date: day, count: 1 });
+                    selectedRoom.bookedDates.push({ date: day, count: 1 });
                 }
             }
-            await selectedTier.save();
+            await selectedRoom.save();
         } else if (itemType === 'car') {
             const selectedCar = await Car.findById(itemId);
             if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
+
+            const rawPrice = typeof selectedCar.price === 'string'
+                ? parseInt(selectedCar.price.replace(/\D/g, ''))
+                : selectedCar.price || 0;
+            const discount = selectedCar.discountPercentage || 0;
+            const discountedRate = Math.round(rawPrice * (1 - discount / 100));
+            computedPrice = discountedRate * activeDays;
 
             let d = new Date(checkIn);
             const endD = new Date(checkOut);
@@ -204,10 +292,17 @@ router.post('/', async (req, res) => {
             await selectedCar.save();
         }
 
+        const finalPriceString = computedPrice > 0 ? computedPrice.toLocaleString() : totalPrice;
+        const commissionAmount = computedPrice > 0 ? computedPrice * 0.10 : 0;
+        const netPayout = computedPrice > 0 ? computedPrice * 0.90 : 0;
+
         // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
             userId, itemId, itemName, itemType, partnerId,
-            checkIn, checkOut, guests, totalPrice,
+            checkIn, checkOut, guests,
+            totalPrice: finalPriceString,
+            commissionAmount,
+            netPayout,
             status: status || 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress
         });
