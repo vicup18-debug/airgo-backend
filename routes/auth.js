@@ -117,9 +117,9 @@ router.post('/register', async (req, res) => {
             if (!businessAddress) {
                 return res.status(400).json({ message: "Business address is required." });
             }
-            if (partnerType === 'hotel') {
+            if (partnerType === 'hotel' || partnerType === 'apartment') {
                 if (!cacNumber || !cacCertificateUrl) {
-                    return res.status(400).json({ message: "Hotels must provide CAC number and certificate." });
+                    return res.status(400).json({ message: "Hotels and apartments must provide CAC number and certificate." });
                 }
             } else if (partnerType === 'car') {
                 if (!driversLicenseUrl) {

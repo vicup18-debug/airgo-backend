@@ -11,7 +11,11 @@ const carSchema = new mongoose.Schema({
     totalAllocated: { type: Number, default: 1 }, // 🟢 NEW: +/- allocation for cars
     discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     available: { type: Boolean, default: true },
-    partnerId: { type: String, default: 'admin' } // Identifies who owns the car
+    partnerId: { type: String, default: 'admin' }, // Identifies who owns the car
+    bookedDates: [{
+        date: { type: String }, // Format: "YYYY-MM-DD"
+        count: { type: Number, default: 1 }
+    }]
 }, { timestamps: true });
 
 module.exports = mongoose.model('car', carSchema);

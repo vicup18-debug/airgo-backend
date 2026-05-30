@@ -3,7 +3,8 @@ const router = express.Router();
 const nodemailer = require('nodemailer');
 const PDFDocument = require('pdfkit');
 const Booking = require('../models/booking');
-const Room = require('../models/room'); // 🟢 REQUIRED FOR INVENTORY CHECK
+const Room = require('../models/room'); 
+const Car = require('../models/cars'); 
 
 // 🟢 MOCK EMAIL TRANSPORT
 const transporter = nodemailer.createTransport({
@@ -15,6 +16,90 @@ const transporter = nodemailer.createTransport({
         pass: process.env.EMAIL_PASS || 'your-app-password-here'
     }
 });
+
+// 🟢 PREMIUM PDF GENERATION HELPER
+function generatePremiumPDF(booking, doc) {
+    const { _id, clientName, itemName, itemType, checkIn, checkOut, totalPrice } = booking;
+    const numericPrice = typeof totalPrice === 'string'
+        ? parseInt(totalPrice.replace(/[^0-9]/g, ''))
+        : totalPrice;
+
+    // Draw header accent band (Navy)
+    doc.rect(0, 0, doc.page.width, 100).fill('#000080');
+
+    // Title
+    doc.fillColor('#FFFFFF').fontSize(22).font('Helvetica-Bold').text('Airgo.ng', 50, 30);
+    doc.fontSize(9).font('Helvetica-Bold').text('VIP ESCROW CONCIERGE & SECURED INVENTORIES', 50, 58);
+    
+    // Official Invoice Details (Right-aligned in header)
+    doc.fillColor('#FFB81C').fontSize(14).font('Helvetica-Bold').text('VAT INVOICE', doc.page.width - 200, 32, { align: 'right', width: 150 });
+    doc.fillColor('#E2E8F0').fontSize(8).font('Helvetica').text(`Ref: ${_id.toString().substring(0,18).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
+    doc.text(`Issued: ${new Date(booking.createdAt || Date.now()).toLocaleDateString()}`, doc.page.width - 200, 64, { align: 'right', width: 150 });
+
+    let y = 130;
+
+    // Customer & Vendor Section
+    doc.fillColor('#718096').fontSize(8).font('Helvetica-Bold').text('ISSUED TO:', 50, y);
+    doc.text('ESTABLISHED INVENTORIES FOR:', 300, y);
+
+    y += 15;
+    doc.fillColor('#1A202C').fontSize(11).font('Helvetica-Bold').text(clientName || 'Valued Airgo Guest', 50, y);
+    doc.text(itemName, 300, y);
+
+    y += 15;
+    doc.fillColor('#4A5568').fontSize(9).font('Helvetica').text(`Email: ${booking.clientEmail || 'N/A'}`, 50, y);
+    doc.text(`Category: ${itemType.toUpperCase()}`, 300, y);
+    y += 12;
+    doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, y);
+    doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, y);
+
+    y += 35;
+    
+    // Draw horizontal line separator
+    doc.moveTo(50, y).lineTo(doc.page.width - 50, y).strokeColor('#E2E8F0').lineWidth(1).stroke();
+
+    y += 15;
+    
+    // Schedule details
+    doc.fillColor('#718096').fontSize(8).font('Helvetica-Bold').text('SERVICE TIMEFRAME SCHEDULE', 50, y);
+    y += 15;
+    
+    doc.fillColor('#1A202C').fontSize(10).font('Helvetica-Bold');
+    doc.text('Check-In / Pickup Date:', 50, y);
+    doc.text(new Date(checkIn).toLocaleString(), 200, y);
+    
+    y += 15;
+    doc.text('Check-Out / Return Date:', 50, y);
+    doc.text(new Date(checkOut).toLocaleString(), 200, y);
+
+    y += 30;
+
+    // Billing Summary Card (Rounded grey background)
+    doc.roundedRect(50, y, doc.page.width - 100, 75, 12).fill('#F7FAFC');
+    
+    // Content inside card
+    doc.fillColor('#4A5568').fontSize(9).font('Helvetica-Bold').text('ESCROW PAYMENT GUARANTEE SUMMARY', 65, y + 15);
+    
+    doc.fillColor('#000080').fontSize(18).font('Helvetica-Bold').text(`NGN ${numericPrice.toLocaleString()}`, 65, y + 35);
+    doc.fillColor('#10B981').fontSize(9).font('Helvetica-Bold').text('🛡️ SECURED IN AIRGO ESCROW PLATFORM', doc.page.width - 290, y + 38, { align: 'right', width: 220 });
+
+    y += 105;
+
+    // Refund policy card (amber bordered card)
+    doc.roundedRect(50, y, doc.page.width - 100, 65, 12).strokeColor('#FEE2E2').lineWidth(1.5).stroke();
+    doc.fillColor('#991B1B').fontSize(9).font('Helvetica-Bold').text('Cancellation & Refund Policy:', 65, y + 15);
+    
+    const refundAmount = numericPrice * 0.7;
+    doc.fillColor('#7F1D1D').fontSize(8).font('Helvetica').text(`This reservation is fully covered by the Airgo Escrow framework. Cancellations within the standard policy window are eligible for a 70% refund of NGN ${refundAmount.toLocaleString()} directly to the client's verified payout account.`, 65, y + 30, { width: doc.page.width - 130, align: 'left', lineGap: 2 });
+
+    // Footer signature
+    y = doc.page.height - 100;
+    doc.moveTo(50, y).lineTo(doc.page.width - 50, y).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
+    
+    y += 15;
+    doc.fillColor('#718096').fontSize(7).font('Helvetica').text('Airgo.ng is a registered trademark of Airgo Operations Ltd. Payouts are protected under multi-sig partner protocols.', 50, y, { align: 'center', width: doc.page.width - 100 });
+    doc.text('For assistance, contact official concierge hotlines or dispatch services: support@airgo.ng', 50, y + 12, { align: 'center', width: doc.page.width - 100 });
+}
 
 // 🟢 1. GET ALL BOOKINGS
 router.get('/', async (req, res) => {
@@ -39,7 +124,6 @@ router.get('/user/:userId', async (req, res) => {
 // 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
 router.post('/', async (req, res) => {
     try {
-        // 🟢 Merged Payload (Includes new contact details)
         const {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
@@ -82,9 +166,45 @@ router.post('/', async (req, res) => {
                 }
             }
             await selectedTier.save();
+        } else if (itemType === 'car') {
+            const selectedCar = await Car.findById(itemId);
+            if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
+
+            let d = new Date(checkIn);
+            const endD = new Date(checkOut);
+            let requestedDates = [];
+
+            while (d < endD) {
+                requestedDates.push(d.toISOString().split('T')[0]);
+                d.setDate(d.getDate() + 1);
+            }
+
+            // ATOMIC CHECK: Verify car allocation state day-by-day
+            for (let day of requestedDates) {
+                const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
+                const currentBookedCount = dayMatch ? dayMatch.count : 0;
+
+                if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
+                    return res.status(400).json({
+                        message: `Overbooking alert: The vehicle ${selectedCar.name} is completely booked on ${day}.`
+                    });
+                }
+            }
+
+            // UPDATE MATRIX: Increment the daily tracking!
+            if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
+            for (let day of requestedDates) {
+                const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                if (dayIndex > -1) {
+                    selectedCar.bookedDates[dayIndex].count += 1;
+                } else {
+                    selectedCar.bookedDates.push({ date: day, count: 1 });
+                }
+            }
+            await selectedCar.save();
         }
 
-        // 🟢 SAVE TO DATABASE (With Contact Info!)
+        // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice,
@@ -96,37 +216,15 @@ router.post('/', async (req, res) => {
 
         // 🟢 PDF GENERATION & EMAIL DISPATCH
         try {
-            const numericPrice = typeof totalPrice === 'string'
-                ? parseInt(totalPrice.replace(/[^0-9]/g, ''))
-                : totalPrice;
-
             const doc = new PDFDocument({ margin: 50 });
             let buffers = [];
             doc.on('data', buffers.push.bind(buffers));
 
-            // Build PDF Design
-            doc.fontSize(25).fillColor('#004A99').text('Airgo.ng', { align: 'center' });
-            doc.fontSize(12).fillColor('#718096').text('Official VAT Invoice & Itinerary', { align: 'center' }).moveDown(2);
-
-            doc.fillColor('#1A202C').fontSize(14).text(`Booking Reference: ${savedBooking._id}`);
-            doc.fontSize(12).text(`Client Name: ${clientName || 'Valued Guest'}`);
-            doc.text(`Property/Asset: ${itemName} (${itemType.toUpperCase()})`);
-            doc.text(`Dates: ${new Date(checkIn).toLocaleDateString()} to ${new Date(checkOut).toLocaleDateString()}`);
-            doc.moveDown();
-
-            doc.fontSize(16).fillColor('#004A99').text(`Total Escrow: NGN ${totalPrice}`);
-            doc.moveDown();
-
-            // Refund Policy
-            const refundAmount = numericPrice * 0.7;
-            doc.fontSize(10).fillColor('#D97706').text('Airgo Escrow Protection Policy:');
-            doc.fillColor('#718096').text(`Your funds are held securely. Cancellations within policy are eligible for a 70% refund (NGN ${refundAmount.toLocaleString()}).`);
+            generatePremiumPDF(savedBooking, doc);
             doc.end();
 
             doc.on('end', async () => {
                 const pdfData = Buffer.concat(buffers);
-
-                // 🟢 FIXED: Now sends directly to the client's email provided at checkout!
                 const targetEmail = clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
 
                 const mailOptions = {
@@ -137,11 +235,9 @@ router.post('/', async (req, res) => {
                     attachments: [{ filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
                 };
 
-                // 🟢 RESEND HTTPS API BYPASS (Bypasses Render/Hosting SMTP port blocks)
                 if (process.env.RESEND_API_KEY) {
                     try {
                         const axios = require('axios');
-                        console.log("🔄 Sending booking email via Resend HTTPS API...");
                         await axios.post('https://api.resend.com/emails', {
                             from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
                             to: mailOptions.to,
@@ -157,7 +253,6 @@ router.post('/', async (req, res) => {
                                 'Content-Type': 'application/json'
                             }
                         });
-                        console.log("✅ Booking email sent via Resend API");
                         return;
                     } catch (apiError) {
                         console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
@@ -170,7 +265,6 @@ router.post('/', async (req, res) => {
             console.log("Booking saved, but PDF/Email failed.", emailError.message);
         }
 
-        // 🟢 RESPOND TO FRONTEND IMMEDIATELY
         res.status(201).json({
             success: true,
             message: 'Booking confirmed, funds in escrow.',
@@ -203,6 +297,163 @@ router.put('/:id/status', async (req, res) => {
     } catch (error) {
         console.error("Error updating booking status:", error);
         res.status(500).json({ message: "Server error updating status" });
+    }
+});
+
+// 🟢 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
+router.put('/:id', async (req, res) => {
+    try {
+        const { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        const dateChanged = (checkIn && checkIn !== booking.checkIn) || (checkOut && checkOut !== booking.checkOut);
+        let finalPriceString = booking.totalPrice;
+
+        if (dateChanged && checkIn && checkOut) {
+            // Validate availability of the new dates
+            const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
+            const activeDays = days > 0 ? days : 1;
+
+            if (booking.itemType === 'hotel') {
+                const selectedTier = await Room.findById(booking.itemId);
+                if (selectedTier) {
+                    // Release original dates
+                    let oldD = new Date(booking.checkIn);
+                    const oldEndD = new Date(booking.checkOut);
+                    while (oldD < oldEndD) {
+                        const day = oldD.toISOString().split('T')[0];
+                        const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                        if (dayIndex > -1) {
+                            selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
+                        }
+                        oldD.setDate(oldD.getDate() + 1);
+                    }
+
+                    // Block new dates
+                    let newD = new Date(checkIn);
+                    const newEndD = new Date(checkOut);
+                    let requestedDates = [];
+                    while (newD < newEndD) {
+                        requestedDates.push(newD.toISOString().split('T')[0]);
+                        newD.setDate(newD.getDate() + 1);
+                    }
+
+                    for (let day of requestedDates) {
+                        const dayMatch = selectedTier.bookedDates.find(b => b.date === day);
+                        const currentBookedCount = dayMatch ? dayMatch.count : 0;
+                        if (currentBookedCount >= selectedTier.totalAllocated) {
+                            return res.status(400).json({ message: `New dates unavailable: sold out on ${day}` });
+                        }
+                    }
+
+                    for (let day of requestedDates) {
+                        const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                        if (dayIndex > -1) {
+                            selectedTier.bookedDates[dayIndex].count += 1;
+                        } else {
+                            selectedTier.bookedDates.push({ date: day, count: 1 });
+                        }
+                    }
+                    await selectedTier.save();
+
+                    // Recalculate price
+                    const rate = selectedTier.pricePerNight * (1 - (selectedTier.discountPercentage || 0) / 100);
+                    finalPriceString = String(Math.round(rate * activeDays));
+                }
+            } else if (booking.itemType === 'car') {
+                const selectedCar = await Car.findById(booking.itemId);
+                if (selectedCar) {
+                    // Release original dates
+                    let oldD = new Date(booking.checkIn);
+                    const oldEndD = new Date(booking.checkOut);
+                    while (oldD < oldEndD) {
+                        const day = oldD.toISOString().split('T')[0];
+                        const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                        if (dayIndex > -1) {
+                            selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                        }
+                        oldD.setDate(oldD.getDate() + 1);
+                    }
+
+                    // Block new dates
+                    let newD = new Date(checkIn);
+                    const newEndD = new Date(checkOut);
+                    let requestedDates = [];
+                    while (newD < newEndD) {
+                        requestedDates.push(newD.toISOString().split('T')[0]);
+                        newD.setDate(newD.getDate() + 1);
+                    }
+
+                    for (let day of requestedDates) {
+                        const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
+                        const currentBookedCount = dayMatch ? dayMatch.count : 0;
+                        if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
+                            return res.status(400).json({ message: `New dates unavailable: vehicle fully booked on ${day}` });
+                        }
+                    }
+
+                    if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
+                    for (let day of requestedDates) {
+                        const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                        if (dayIndex > -1) {
+                            selectedCar.bookedDates[dayIndex].count += 1;
+                        } else {
+                            selectedCar.bookedDates.push({ date: day, count: 1 });
+                        }
+                    }
+                    await selectedCar.save();
+
+                    // Recalculate price
+                    const rate = selectedCar.price * (1 - (selectedCar.discountPercentage || 0) / 100);
+                    finalPriceString = String(Math.round(rate * activeDays));
+                }
+            }
+        }
+
+        // Apply edits
+        if (clientName !== undefined) booking.clientName = clientName;
+        if (clientEmail !== undefined) booking.clientEmail = clientEmail;
+        if (clientPhone !== undefined) booking.clientPhone = clientPhone;
+        if (deliveryAddress !== undefined) booking.deliveryAddress = deliveryAddress;
+        if (guests !== undefined) booking.guests = Number(guests);
+        if (checkIn && checkOut) {
+            booking.checkIn = checkIn;
+            booking.checkOut = checkOut;
+        }
+        booking.totalPrice = finalPriceString;
+        
+        // Recalculate escrow commission splits
+        const gross = parseFloat(finalPriceString.replace(/[^0-9.-]+/g,"")) || 0;
+        booking.commissionAmount = gross * 0.10;
+        booking.netPayout = gross * 0.90;
+
+        await booking.save();
+        res.status(200).json({ message: "Booking corrected successfully!", booking });
+    } catch (error) {
+        console.error("Error editing booking:", error);
+        res.status(500).json({ message: "Server error editing booking." });
+    }
+});
+
+// 🟢 6. GET: Download Invoice PDF
+router.get('/:id/invoice', async (req, res) => {
+    try {
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        const doc = new PDFDocument({ margin: 50 });
+        
+        // Set HTTP headers for PDF download
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf"`);
+
+        doc.pipe(res);
+        generatePremiumPDF(booking, doc);
+        doc.end();
+    } catch (error) {
+        console.error("Error streaming receipt:", error);
+        res.status(500).send("Error streaming PDF receipt.");
     }
 });
 

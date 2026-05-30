@@ -67,6 +67,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/hotels', hotelRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/cars', carRoutes);
+app.use('/api/newsletter', require('./routes/newsletter'));
+app.use('/api/affiliates', require('./routes/affiliates'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -79,30 +81,7 @@ app.get('/', (req, res) => {
 // ==========================================
 // 📦 INLINE BOOKING SYSTEM LOGIC
 // ==========================================
-
-// 1. Save a new booking (Hotel or Car)
-app.post('/api/bookings', async (req, res) => {
-    try {
-        const newBooking = new Booking(req.body);
-        
-        // Calculate transparent commission
-        const gross = parseFloat(req.body.totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
-        newBooking.commissionAmount = gross * 0.10;
-        newBooking.netPayout = gross * 0.90;
-
-        await newBooking.save();
-
-        // Emit real-time alert for the dashboard
-        io.emit('new_booking_alert', {
-            message: `New booking received for ${req.body.name}`,
-            type: req.body.bookingType // e.g., 'hotel' or 'car'
-        });
-
-        res.status(201).json(newBooking);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
+// (Bookings are fully managed by routes/booking.js)
 
 // ==========================================
 // 💳 PAYSTACK WEBHOOK
@@ -135,15 +114,7 @@ app.post('/api/payments/webhook', async (req, res) => {
     }
 });
 
-// 2. Get bookings for a specific user
-app.get('/api/bookings/user/:userId', async (req, res) => {
-    try {
-        const bookings = await Booking.find({ userId: req.params.userId }).sort({ createdAt: -1 });
-        res.status(200).json(bookings);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
+
 
 // ==========================================
 // 🛰️ INFRASTRUCTURE CONNECTIONS

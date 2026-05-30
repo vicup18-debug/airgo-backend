@@ -40,10 +40,16 @@ router.delete('/:id', async (req, res) => {
     }
 });
 
-// UPDATE CAR ALLOCATION OR DISCOUNT
+// UPDATE CAR ALLOCATION, DISCOUNT, OR DETAILS (Partner & Admin Dashboard)
 router.put('/:id', async (req, res) => {
     try {
         const updates = {};
+        if (req.body.name !== undefined) updates.name = req.body.name;
+        if (req.body.type !== undefined) updates.type = req.body.type;
+        if (req.body.price !== undefined) updates.price = Number(req.body.price);
+        if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
+        if (req.body.features !== undefined) updates.features = req.body.features;
+        if (req.body.image !== undefined) updates.image = req.body.image;
         if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
 

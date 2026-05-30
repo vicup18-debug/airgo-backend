@@ -84,14 +84,41 @@ router.get('/:id', async (req, res) => {
     }
 });
 
-// 🟢 5. UPDATE ROOM ALLOCATION OR DISCOUNT (Partner Dashboard)
+// 🟢 5. UPDATE ROOM ALLOCATION, DISCOUNT, OR DETAILS (Partner & Admin Dashboard)
 router.put('/:id', async (req, res) => {
     try {
         const updates = {};
+        if (req.body.hotelName !== undefined) updates.hotelName = req.body.hotelName;
+        if (req.body.hotelAddress !== undefined) updates.hotelAddress = req.body.hotelAddress;
+        if (req.body.name !== undefined) updates.name = req.body.name;
+        if (req.body.pricePerNight !== undefined) updates.pricePerNight = Number(req.body.pricePerNight);
         if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
+        if (req.body.amenities !== undefined) updates.amenities = req.body.amenities;
+        if (req.body.image !== undefined) updates.image = req.body.image;
 
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
+        
+        // Also update matching Hotel pricePerNight if it exists
+        if (updates.hotelName && updates.pricePerNight) {
+            const Hotel = require('../models/hotel');
+            const hotel = await Hotel.findOne({ name: updates.hotelName });
+            if (hotel) {
+                // Keep lowest price category setting
+                const allRooms = await Room.find({ hotelName: updates.hotelName });
+                let lowest = updates.pricePerNight;
+                allRooms.forEach(r => {
+                    if (r._id.toString() !== req.params.id && r.pricePerNight < lowest) {
+                        lowest = r.pricePerNight;
+                    }
+                });
+                hotel.pricePerNight = lowest;
+                if (updates.hotelAddress) hotel.location = updates.hotelAddress;
+                if (updates.image) hotel.image = updates.image;
+                await hotel.save();
+            }
+        }
+
         res.status(200).json({ message: "Room updated!", room: updatedRoom });
     } catch (error) {
         res.status(500).json({ message: "Error updating room", error: error.message });
