@@ -221,13 +221,15 @@ router.post('/', async (req, res) => {
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
             computedPrice = discountedRate * activeDays;
 
-            let d = new Date(checkIn);
-            const endD = new Date(checkOut);
+            const startStr = checkIn.split('T')[0];
+            const endStr = checkOut.split('T')[0];
+            let d = new Date(startStr + 'T00:00:00.000Z');
+            const endD = new Date(endStr + 'T00:00:00.000Z');
             let requestedDates = [];
 
             while (d < endD) {
                 requestedDates.push(d.toISOString().split('T')[0]);
-                d.setDate(d.getDate() + 1);
+                d.setUTCDate(d.getUTCDate() + 1);
             }
 
             // ATOMIC CHECK: Verify room allocation state day-by-day
@@ -265,13 +267,15 @@ router.post('/', async (req, res) => {
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
             computedPrice = discountedRate * activeDays;
 
-            let d = new Date(checkIn);
-            const endD = new Date(checkOut);
+            const startStr = checkIn.split('T')[0];
+            const endStr = checkOut.split('T')[0];
+            let d = new Date(startStr + 'T00:00:00.000Z');
+            const endD = new Date(endStr + 'T00:00:00.000Z');
             let requestedDates = [];
 
             while (d < endD) {
                 requestedDates.push(d.toISOString().split('T')[0]);
-                d.setDate(d.getDate() + 1);
+                d.setUTCDate(d.getUTCDate() + 1);
             }
 
             // ATOMIC CHECK: Verify car allocation state day-by-day
@@ -422,24 +426,28 @@ router.put('/:id', async (req, res) => {
                 const selectedTier = await Room.findById(booking.itemId);
                 if (selectedTier) {
                     // Release original dates
-                    let oldD = new Date(booking.checkIn);
-                    const oldEndD = new Date(booking.checkOut);
+                    const oldStartStr = booking.checkIn.split('T')[0];
+                    const oldEndStr = booking.checkOut.split('T')[0];
+                    let oldD = new Date(oldStartStr + 'T00:00:00.000Z');
+                    const oldEndD = new Date(oldEndStr + 'T00:00:00.000Z');
                     while (oldD < oldEndD) {
                         const day = oldD.toISOString().split('T')[0];
                         const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
                         if (dayIndex > -1) {
                             selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
                         }
-                        oldD.setDate(oldD.getDate() + 1);
+                        oldD.setUTCDate(oldD.getUTCDate() + 1);
                     }
 
                     // Block new dates
-                    let newD = new Date(checkIn);
-                    const newEndD = new Date(checkOut);
+                    const newStartStr = checkIn.split('T')[0];
+                    const newEndStr = checkOut.split('T')[0];
+                    let newD = new Date(newStartStr + 'T00:00:00.000Z');
+                    const newEndD = new Date(newEndStr + 'T00:00:00.000Z');
                     let requestedDates = [];
                     while (newD < newEndD) {
                         requestedDates.push(newD.toISOString().split('T')[0]);
-                        newD.setDate(newD.getDate() + 1);
+                        newD.setUTCDate(newD.getUTCDate() + 1);
                     }
 
                     for (let day of requestedDates) {
@@ -468,24 +476,28 @@ router.put('/:id', async (req, res) => {
                 const selectedCar = await Car.findById(booking.itemId);
                 if (selectedCar) {
                     // Release original dates
-                    let oldD = new Date(booking.checkIn);
-                    const oldEndD = new Date(booking.checkOut);
+                    const oldStartStr = booking.checkIn.split('T')[0];
+                    const oldEndStr = booking.checkOut.split('T')[0];
+                    let oldD = new Date(oldStartStr + 'T00:00:00.000Z');
+                    const oldEndD = new Date(oldEndStr + 'T00:00:00.000Z');
                     while (oldD < oldEndD) {
                         const day = oldD.toISOString().split('T')[0];
                         const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
                         if (dayIndex > -1) {
                             selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
                         }
-                        oldD.setDate(oldD.getDate() + 1);
+                        oldD.setUTCDate(oldD.getUTCDate() + 1);
                     }
 
                     // Block new dates
-                    let newD = new Date(checkIn);
-                    const newEndD = new Date(checkOut);
+                    const newStartStr = checkIn.split('T')[0];
+                    const newEndStr = checkOut.split('T')[0];
+                    let newD = new Date(newStartStr + 'T00:00:00.000Z');
+                    const newEndD = new Date(newEndStr + 'T00:00:00.000Z');
                     let requestedDates = [];
                     while (newD < newEndD) {
                         requestedDates.push(newD.toISOString().split('T')[0]);
-                        newD.setDate(newD.getDate() + 1);
+                        newD.setUTCDate(newD.getUTCDate() + 1);
                     }
 
                     for (let day of requestedDates) {
@@ -570,30 +582,34 @@ router.delete('/:id', async (req, res) => {
         if (booking.itemType === 'hotel') {
             const selectedTier = await Room.findById(booking.itemId);
             if (selectedTier) {
-                let d = new Date(booking.checkIn);
-                const endD = new Date(booking.checkOut);
+                const startStr = booking.checkIn.split('T')[0];
+                const endStr = booking.checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
                 while (d < endD) {
                     const day = d.toISOString().split('T')[0];
                     const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
                     if (dayIndex > -1) {
                         selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
                     }
-                    d.setDate(d.getDate() + 1);
+                    d.setUTCDate(d.getUTCDate() + 1);
                 }
                 await selectedTier.save();
             }
         } else if (booking.itemType === 'car') {
             const selectedCar = await Car.findById(booking.itemId);
             if (selectedCar && selectedCar.bookedDates) {
-                let d = new Date(booking.checkIn);
-                const endD = new Date(booking.checkOut);
+                const startStr = booking.checkIn.split('T')[0];
+                const endStr = booking.checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
                 while (d < endD) {
                     const day = d.toISOString().split('T')[0];
                     const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
                     if (dayIndex > -1) {
                         selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
                     }
-                    d.setDate(d.getDate() + 1);
+                    d.setUTCDate(d.getUTCDate() + 1);
                 }
                 await selectedCar.save();
             }
