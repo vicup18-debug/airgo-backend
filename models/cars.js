@@ -9,6 +9,9 @@ const carSchema = new mongoose.Schema({
     previewImage: { type: String },
     capacity: String,
     features: String,
+    vehicleNumber: { type: String },
+    location: { type: String },
+    state: { type: String },
     totalAllocated: { type: Number, default: 1 }, // 🟢 NEW: +/- allocation for cars
     discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     available: { type: Boolean, default: true },

@@ -54,6 +54,10 @@ function generatePremiumPDF(booking, doc) {
     y += 12;
     doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, y);
     doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, y);
+    if (itemType === 'car' && booking.vehicleNumber) {
+        y += 12;
+        doc.text(`Vehicle Plate No: ${booking.vehicleNumber}`, 300, y);
+    }
 
     y += 35;
     
@@ -201,6 +205,7 @@ router.post('/', async (req, res) => {
         } = req.body;
 
         let computedPrice = 0;
+        let vehicleNumber = '';
         const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
         const activeDays = days > 0 ? days : 1;
 
@@ -250,6 +255,8 @@ router.post('/', async (req, res) => {
         } else if (itemType === 'car') {
             const selectedCar = await Car.findById(itemId);
             if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
+
+            vehicleNumber = selectedCar.vehicleNumber || '';
 
             const rawPrice = typeof selectedCar.price === 'string'
                 ? parseInt(selectedCar.price.replace(/\D/g, ''))
@@ -304,7 +311,8 @@ router.post('/', async (req, res) => {
             commissionAmount,
             netPayout,
             status: status || 'Pending Escrow',
-            clientName, clientEmail, clientPhone, deliveryAddress
+            clientName, clientEmail, clientPhone, deliveryAddress,
+            vehicleNumber
         });
 
         const savedBooking = await newBooking.save();
