@@ -50,6 +50,8 @@ router.put('/:id', async (req, res) => {
         if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
         if (req.body.features !== undefined) updates.features = req.body.features;
         if (req.body.image !== undefined) updates.image = req.body.image;
+        if (req.body.images !== undefined) updates.images = req.body.images;
+        if (req.body.previewImage !== undefined) updates.previewImage = req.body.previewImage;
         if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
 

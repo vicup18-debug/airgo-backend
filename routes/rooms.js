@@ -19,8 +19,7 @@ router.get('/', async (req, res) => {
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', async (req, res) => {
     try {
-        // We strictly pull the fields defined in our new schema
-        const { partnerId, hotelName, hotelAddress, name, pricePerNight, totalAllocated, amenities, image } = req.body;
+        const { partnerId, hotelName, hotelAddress, name, pricePerNight, totalAllocated, amenities, image, images, previewImage } = req.body;
 
         const newRoom = new Room({
             partnerId,
@@ -30,7 +29,9 @@ router.post('/', async (req, res) => {
             pricePerNight: Number(pricePerNight),
             totalAllocated: Number(totalAllocated),
             amenities,
-            image
+            image,
+            images,
+            previewImage
         });
 
         const savedRoom = await newRoom.save();
@@ -96,6 +97,8 @@ router.put('/:id', async (req, res) => {
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
         if (req.body.amenities !== undefined) updates.amenities = req.body.amenities;
         if (req.body.image !== undefined) updates.image = req.body.image;
+        if (req.body.images !== undefined) updates.images = req.body.images;
+        if (req.body.previewImage !== undefined) updates.previewImage = req.body.previewImage;
 
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
         

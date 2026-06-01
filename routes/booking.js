@@ -293,8 +293,8 @@ router.post('/', async (req, res) => {
         }
 
         const finalPriceString = computedPrice > 0 ? computedPrice.toLocaleString() : totalPrice;
-        const commissionAmount = computedPrice > 0 ? computedPrice * 0.10 : 0;
-        const netPayout = computedPrice > 0 ? computedPrice * 0.90 : 0;
+        const commissionAmount = computedPrice > 0 ? computedPrice * 0.05 : 0;
+        const netPayout = computedPrice > 0 ? computedPrice * 0.95 : 0;
 
         // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
@@ -520,8 +520,8 @@ router.put('/:id', async (req, res) => {
         
         // Recalculate escrow commission splits
         const gross = parseFloat(finalPriceString.replace(/[^0-9.-]+/g,"")) || 0;
-        booking.commissionAmount = gross * 0.10;
-        booking.netPayout = gross * 0.90;
+        booking.commissionAmount = gross * 0.05;
+        booking.netPayout = gross * 0.95;
 
         await booking.save();
         res.status(200).json({ message: "Booking corrected successfully!", booking });

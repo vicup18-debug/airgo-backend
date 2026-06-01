@@ -13,6 +13,8 @@ const roomSchema = new mongoose.Schema({
     discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     amenities: { type: String }, // e.g., "High-speed WiFi, Private Pool, Complimentary Champagne"
     image: { type: String, required: true },
+    images: [{ type: String }],
+    previewImage: { type: String },
 
     // 🟢 THE LIVE INVENTORY MATRIX
     // Tracks exactly how many rooms of this category are booked on any specific date calendar-wide

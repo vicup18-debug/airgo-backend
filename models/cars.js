@@ -6,6 +6,7 @@ const carSchema = new mongoose.Schema({
     price: { type: Number, required: true }, // Store as pure number (e.g., 350000)
     image: { type: String, required: true },
     images: [{ type: String }],
+    previewImage: { type: String },
     capacity: String,
     features: String,
     totalAllocated: { type: Number, default: 1 }, // 🟢 NEW: +/- allocation for cars
