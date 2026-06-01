@@ -560,4 +560,51 @@ router.get('/:id/invoice', async (req, res) => {
     }
 });
 
+// 🟢 7. DELETE: Cancel Booking & Release Inventory Matrix slots
+router.delete('/:id', async (req, res) => {
+    try {
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        // Release inventory dates
+        if (booking.itemType === 'hotel') {
+            const selectedTier = await Room.findById(booking.itemId);
+            if (selectedTier) {
+                let d = new Date(booking.checkIn);
+                const endD = new Date(booking.checkOut);
+                while (d < endD) {
+                    const day = d.toISOString().split('T')[0];
+                    const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
+                    }
+                    d.setDate(d.getDate() + 1);
+                }
+                await selectedTier.save();
+            }
+        } else if (booking.itemType === 'car') {
+            const selectedCar = await Car.findById(booking.itemId);
+            if (selectedCar && selectedCar.bookedDates) {
+                let d = new Date(booking.checkIn);
+                const endD = new Date(booking.checkOut);
+                while (d < endD) {
+                    const day = d.toISOString().split('T')[0];
+                    const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                    }
+                    d.setDate(d.getDate() + 1);
+                }
+                await selectedCar.save();
+            }
+        }
+
+        await Booking.findByIdAndDelete(req.params.id);
+        res.status(200).json({ message: "Booking cancelled and inventory released successfully!" });
+    } catch (error) {
+        console.error("Error cancelling booking:", error);
+        res.status(500).json({ message: "Server error cancelling booking." });
+    }
+});
+
 module.exports = router;
