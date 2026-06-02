@@ -36,6 +36,8 @@ const bookingSchema = new mongoose.Schema({
         default: 'Pending Escrow'
     },
     vehicleNumber: { type: String },
+    referredBy: { type: String },
+    affiliateCredited: { type: Boolean, default: false },
 
     createdAt: { type: Date, default: Date.now }
 });

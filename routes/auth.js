@@ -107,9 +107,21 @@ router.post('/register', async (req, res) => {
             cacNumber, cacCertificateUrl, driversLicenseUrl
         } = req.body;
 
-        // Inside your router.post('/register', ...)
+        if (!email) {
+            return res.status(400).json({ message: "Email is required." });
+        }
+        const normalizedEmail = email.trim().toLowerCase();
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRegex.test(normalizedEmail)) {
+            return res.status(400).json({ message: "Invalid email format." });
+        }
+
         if (!phone) {
             return res.status(400).json({ message: "Phone number is required." });
+        }
+        const phoneRegex = /^\+?[0-9]{10,15}$/;
+        if (!phoneRegex.test(phone.trim())) {
+            return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
         }
 
         // 🟢 STRICT CHECK ONLY FOR PARTNERS
@@ -128,7 +140,7 @@ router.post('/register', async (req, res) => {
             }
         }
 
-        let user = await User.findOne({ email });
+        let user = await User.findOne({ email: normalizedEmail });
         if (user) return res.status(400).json({ message: "User already exists" });
 
         const salt = await bcrypt.genSalt(10);
@@ -139,7 +151,7 @@ router.post('/register', async (req, res) => {
         
         user = new User({
             name,
-            email,
+            email: normalizedEmail,
             password: hashedPassword,
             phoneNumber: phone,
             idNumber: idNumber || '',
@@ -176,9 +188,18 @@ router.post('/register', async (req, res) => {
 router.post('/login', async (req, res) => {
     try {
         const { email, password } = req.body;
+        if (!email) {
+            return res.status(400).json({ message: "Email is required." });
+        }
+        const normalizedEmail = email.trim().toLowerCase();
+        
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRegex.test(normalizedEmail)) {
+            return res.status(400).json({ message: "Invalid email format." });
+        }
 
         // 1. Find the user by email
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: normalizedEmail });
         if (!user) return res.status(400).json({ message: "Invalid credentials" });
 
         // 🟢 THE KILL SWITCH: Block deactivated users from logging in
@@ -326,7 +347,11 @@ router.post('/verify-email', async (req, res) => {
 router.post('/forgot-password', async (req, res) => {
     try {
         const { email } = req.body;
-        const user = await User.findOne({ email });
+        if (!email) {
+            return res.status(400).json({ message: "Email is required." });
+        }
+        const normalizedEmail = email.trim().toLowerCase();
+        const user = await User.findOne({ email: normalizedEmail });
         if (!user) return res.status(404).json({ message: "No account found with this email." });
 
         const resetToken = crypto.randomBytes(32).toString('hex');

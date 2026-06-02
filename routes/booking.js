@@ -19,6 +19,33 @@ const transporter = nodemailer.createTransport({
     }
 });
 
+// 🟢 CREDIT AFFILIATE ON SUCCESSFUL ESCROW PAYMENT
+const creditAffiliate = async (booking) => {
+    if (booking.referredBy && !booking.affiliateCredited && ['Paid', 'Paid Out', 'Approved for Disbursement'].includes(booking.status)) {
+        try {
+            const Affiliate = require('../models/affiliate');
+            const affiliate = await Affiliate.findOne({ email: booking.referredBy.toLowerCase() });
+            if (affiliate) {
+                const price = typeof booking.totalPrice === 'string'
+                    ? parseInt(booking.totalPrice.replace(/[^0-9]/g, ''))
+                    : Number(booking.totalPrice) || 0;
+                // 10% for hotel, 5% for car
+                const rate = booking.itemType === 'hotel' ? 0.10 : 0.05;
+                const commission = Math.round(price * rate);
+                
+                affiliate.commissionEarned = (affiliate.commissionEarned || 0) + commission;
+                await affiliate.save();
+                
+                booking.affiliateCredited = true;
+                await booking.save();
+                console.log(`🎉 Credited affiliate ${affiliate.email} with ₦${commission.toLocaleString()} for booking ${booking._id}`);
+            }
+        } catch (err) {
+            console.error("Error crediting affiliate:", err);
+        }
+    }
+};
+
 // 🟢 PREMIUM PDF GENERATION HELPER
 function generatePremiumPDF(booking, doc) {
     const { _id, clientName, itemName, itemType, checkIn, checkOut, totalPrice } = booking;
@@ -201,8 +228,32 @@ router.post('/', async (req, res) => {
         const {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
-            clientName, clientEmail, clientPhone, deliveryAddress
+            clientName, clientEmail, clientPhone, deliveryAddress,
+            referredBy
         } = req.body;
+
+        // Email & Phone format validations
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (clientEmail && !emailRegex.test(clientEmail.trim())) {
+            return res.status(400).json({ message: "Invalid client email format." });
+        }
+        const phoneRegex = /^\+?[0-9]{10,15}$/;
+        if (clientPhone && !phoneRegex.test(clientPhone.trim())) {
+            return res.status(400).json({ message: "Invalid client phone number format." });
+        }
+
+        // Hotel Check-in time validation (between 12 AM and 12 PM)
+        if (itemType === 'hotel' && checkIn) {
+            if (checkIn.includes('T')) {
+                const timePart = checkIn.split('T')[1];
+                const hour = parseInt(timePart.split(':')[0], 10);
+                if (hour < 0 || hour > 12) {
+                    return res.status(400).json({
+                        message: "Hotel check-in time must be between 12:00 AM (midnight) and 12:00 PM (noon)."
+                    });
+                }
+            }
+        }
 
         let computedPrice = 0;
         let vehicleNumber = '';
@@ -316,7 +367,8 @@ router.post('/', async (req, res) => {
             netPayout,
             status: status || 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress,
-            vehicleNumber
+            vehicleNumber,
+            referredBy
         });
 
         const savedBooking = await newBooking.save();
@@ -388,19 +440,22 @@ router.post('/', async (req, res) => {
 router.put('/:id/status', async (req, res) => {
     try {
         const { status, paymentReference } = req.body;
-        const updateFields = { status };
-        if (paymentReference) {
-            updateFields.paymentReference = paymentReference;
-        }
-        const updatedBooking = await Booking.findByIdAndUpdate(
-            req.params.id,
-            updateFields,
-            { new: true }
-        );
-        if (!updatedBooking) {
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
             return res.status(404).json({ message: "Booking not found" });
         }
-        res.status(200).json(updatedBooking);
+        booking.status = status;
+        if (paymentReference) {
+            booking.paymentReference = paymentReference;
+        }
+        await booking.save();
+
+        // Credit affiliate if paid
+        if (['Paid', 'Paid Out', 'Approved for Disbursement'].includes(status)) {
+            await creditAffiliate(booking);
+        }
+
+        res.status(200).json(booking);
     } catch (error) {
         console.error("Error updating booking status:", error);
         res.status(500).json({ message: "Server error updating status" });
@@ -413,6 +468,29 @@ router.put('/:id', async (req, res) => {
         const { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        // Email & Phone format validations
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (clientEmail && !emailRegex.test(clientEmail.trim())) {
+            return res.status(400).json({ message: "Invalid client email format." });
+        }
+        const phoneRegex = /^\+?[0-9]{10,15}$/;
+        if (clientPhone && !phoneRegex.test(clientPhone.trim())) {
+            return res.status(400).json({ message: "Invalid client phone number format." });
+        }
+
+        // Hotel Check-in time validation
+        if (booking.itemType === 'hotel' && checkIn) {
+            if (checkIn.includes('T')) {
+                const timePart = checkIn.split('T')[1];
+                const hour = parseInt(timePart.split(':')[0], 10);
+                if (hour < 0 || hour > 12) {
+                    return res.status(400).json({
+                        message: "Hotel check-in time must be between 12:00 AM (midnight) and 12:00 PM (noon)."
+                    });
+                }
+            }
+        }
 
         const dateChanged = (checkIn && checkIn !== booking.checkIn) || (checkOut && checkOut !== booking.checkOut);
         let finalPriceString = booking.totalPrice;

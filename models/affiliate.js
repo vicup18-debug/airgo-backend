@@ -11,6 +11,8 @@ const affiliateSchema = new mongoose.Schema({
         enum: ['Pending', 'Approved', 'Rejected'], 
         default: 'Pending' 
     },
+    isActive: { type: Boolean, default: true },
+    password: { type: String, required: true },
     commissionEarned: { type: Number, default: 0 }
 }, { timestamps: true });
 
