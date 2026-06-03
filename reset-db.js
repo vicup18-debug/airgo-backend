@@ -58,7 +58,7 @@ async function resetDatabase() {
             partnerType: 'hotel',
             businessName: 'Elite Hotel Group',
             businessAddress: '123 Luxury Way, Lagos',
-            cacNumber: 'RC123456',
+            cacNumber: 'RC1234567',
             cacCertificateUrl: '/uploads/dummy-cac.pdf',
             isEmailVerified: true,
             isApproved: true,
