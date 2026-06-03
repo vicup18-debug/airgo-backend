@@ -128,40 +128,16 @@ async function runTests() {
         hotelRoomId = room._id;
         console.log(`   ✅ Seeded Room found: "${room.name}" in "${room.hotelName}"`);
 
-        console.log('\n👉 Testing Hotel Check-in Hour Restrictions (Must be between 12 AM and 12 PM)...');
+        console.log('\n👉 Testing Hotel Check-in Hour Normalization (Should automatically set check-in & check-out to 12:00 PM)...');
         
-        // 3a. Check-in at 2:00 PM (14:00) -> Should fail
-        try {
-            await axios.post(`${BASE_URL}/bookings`, {
-                userId: 'dummy_user_id',
-                itemId: hotelRoomId,
-                itemName: 'Sheraton Lagos Hotel - Deluxe Suite',
-                itemType: 'hotel',
-                partnerId: 'dummy_partner_id',
-                checkIn: '2026-06-10T14:00',
-                checkOut: '2026-06-15T10:00',
-                guests: 2,
-                totalPrice: '600000',
-                status: 'Pending Escrow',
-                clientName: 'Test Client',
-                clientEmail: 'client@airgo.ng',
-                clientPhone: '+2348000000004'
-            }, {
-                headers: { Authorization: `Bearer ${clientToken}` }
-            });
-            console.log('❌ Error: Booking with 2:00 PM check-in was not blocked!');
-        } catch (err) {
-            console.log('   ✅ Booking at 2:00 PM correctly rejected:', err.response?.data?.message);
-        }
-
-        // 3b. Check-in at 10:00 AM (10:00) -> Should succeed
+        // 3a. Submit check-in at 2:00 PM and check-out at 10:00 AM -> Should succeed and normalize to 12:00 PM
         const bookingRes = await axios.post(`${BASE_URL}/bookings`, {
             userId: 'dummy_user_id',
             itemId: hotelRoomId,
             itemName: 'Sheraton Lagos Hotel - Deluxe Suite',
             itemType: 'hotel',
             partnerId: 'dummy_partner_id',
-            checkIn: '2026-06-10T10:00',
+            checkIn: '2026-06-10T14:00',
             checkOut: '2026-06-15T10:00',
             guests: 2,
             totalPrice: '600,000',
@@ -174,10 +150,19 @@ async function runTests() {
             headers: { Authorization: `Bearer ${clientToken}` }
         });
         testBookingId = bookingRes.data.bookingId;
-        console.log('   ✅ Booking at 10:00 AM succeeded! Booking ID:', testBookingId);
-
+        console.log('   ✅ Booking request succeeded! Booking ID:', testBookingId);
+ 
         const savedBk = await Booking.findById(testBookingId);
+        console.log('   Saved checkIn in DB:', savedBk.checkIn);
+        console.log('   Saved checkOut in DB:', savedBk.checkOut);
         console.log('   Saved referral field in DB:', savedBk.referredBy);
+ 
+        if (savedBk.checkIn === '2026-06-10T12:00' && savedBk.checkOut === '2026-06-15T12:00') {
+            console.log('   🎉 SUCCESS: Hotel check-in and check-out times correctly normalized to 12:00 PM!');
+        } else {
+            console.log('   ❌ ERROR: Normalization check failed!');
+            process.exit(1);
+        }
 
     } catch (err) {
         console.error('❌ Hotel booking test sequence failed:', err.response?.data || err.message);

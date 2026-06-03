@@ -225,7 +225,7 @@ router.get('/user/:userId', async (req, res) => {
 // 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
 router.post('/', async (req, res) => {
     try {
-        const {
+        let {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
             clientName, clientEmail, clientPhone, deliveryAddress,
@@ -242,16 +242,13 @@ router.post('/', async (req, res) => {
             return res.status(400).json({ message: "Invalid client phone number format." });
         }
 
-        // Hotel Check-in time validation (between 12 AM and 12 PM)
-        if (itemType === 'hotel' && checkIn) {
-            if (checkIn.includes('T')) {
-                const timePart = checkIn.split('T')[1];
-                const hour = parseInt(timePart.split(':')[0], 10);
-                if (hour < 0 || hour > 12) {
-                    return res.status(400).json({
-                        message: "Hotel check-in time must be between 12:00 AM (midnight) and 12:00 PM (noon)."
-                    });
-                }
+        // Hotel check-in/check-out time normalization (always 12 noon of check-in to 12 noon of check-out)
+        if (itemType === 'hotel') {
+            if (checkIn) {
+                checkIn = `${checkIn.split('T')[0]}T12:00`;
+            }
+            if (checkOut) {
+                checkOut = `${checkOut.split('T')[0]}T12:00`;
             }
         }
 
@@ -465,7 +462,7 @@ router.put('/:id/status', async (req, res) => {
 // 🟢 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {
-        const { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
+        let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
@@ -479,16 +476,13 @@ router.put('/:id', async (req, res) => {
             return res.status(400).json({ message: "Invalid client phone number format." });
         }
 
-        // Hotel Check-in time validation
-        if (booking.itemType === 'hotel' && checkIn) {
-            if (checkIn.includes('T')) {
-                const timePart = checkIn.split('T')[1];
-                const hour = parseInt(timePart.split(':')[0], 10);
-                if (hour < 0 || hour > 12) {
-                    return res.status(400).json({
-                        message: "Hotel check-in time must be between 12:00 AM (midnight) and 12:00 PM (noon)."
-                    });
-                }
+        // Hotel check-in/check-out time normalization (always 12 noon of check-in to 12 noon of check-out)
+        if (booking.itemType === 'hotel') {
+            if (checkIn) {
+                checkIn = `${checkIn.split('T')[0]}T12:00`;
+            }
+            if (checkOut) {
+                checkOut = `${checkOut.split('T')[0]}T12:00`;
             }
         }
 
