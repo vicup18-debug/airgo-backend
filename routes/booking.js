@@ -29,8 +29,8 @@ const creditAffiliate = async (booking) => {
                 const price = typeof booking.totalPrice === 'string'
                     ? parseInt(booking.totalPrice.replace(/[^0-9]/g, ''))
                     : Number(booking.totalPrice) || 0;
-                // 10% for hotel, 5% for car
-                const rate = booking.itemType === 'hotel' ? 0.10 : 0.05;
+                // 5% commission rate for both hotels and cars
+                const rate = 0.05;
                 const commission = Math.round(price * rate);
                 
                 affiliate.commissionEarned = (affiliate.commissionEarned || 0) + commission;

@@ -243,9 +243,9 @@ async function runTests() {
         const portalRes = await axios.get(`${BASE_URL}/affiliates/by-email/${testAffiliateEmail}`);
         console.log('   ✅ Re-fetched Affiliate Details post-payment:');
         console.log('   New Commission Earned: ₦', portalRes.data.affiliate.commissionEarned.toLocaleString());
-        console.log('   Expected: 10% of ₦600,000 = ₦60,000');
+        console.log('   Expected: 5% of ₦600,000 = ₦30,000');
         
-        if (portalRes.data.affiliate.commissionEarned === 60000) {
+        if (portalRes.data.affiliate.commissionEarned === 30000) {
             console.log('   🎉 SUCCESS: Affiliate commission correctly calculated and credited!');
         } else {
             console.log('   ❌ ERROR: Commission mismatch! Found ₦', portalRes.data.affiliate.commissionEarned);
