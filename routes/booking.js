@@ -46,6 +46,124 @@ const creditAffiliate = async (booking) => {
     }
 };
 
+// 🟢 SEND INVOICE TO CLIENT ON CONFIRMED PAYMENT
+const sendInvoiceToClient = async (booking) => {
+    try {
+        const doc = new PDFDocument({ margin: 50 });
+        let buffers = [];
+        doc.on('data', buffers.push.bind(buffers));
+
+        generatePremiumPDF(booking, doc);
+        doc.end();
+
+        doc.on('end', async () => {
+            const pdfData = Buffer.concat(buffers);
+            const targetEmail = booking.clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
+
+            const mailOptions = {
+                from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                to: targetEmail,
+                subject: `Airgo Booking Confirmed: ${booking.itemName}`,
+                text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nThank you for choosing Airgo.`,
+                attachments: [{ filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
+            };
+
+            if (process.env.RESEND_API_KEY) {
+                try {
+                    const axios = require('axios');
+                    await axios.post('https://api.resend.com/emails', {
+                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
+                        to: mailOptions.to,
+                        subject: mailOptions.subject,
+                        text: mailOptions.text,
+                        attachments: [{
+                            filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`,
+                            content: pdfData.toString('base64')
+                        }]
+                    }, {
+                        headers: {
+                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                            'Content-Type': 'application/json'
+                        }
+                    });
+                    return;
+                } catch (apiError) {
+                    console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
+                }
+            }
+
+            await transporter.sendMail(mailOptions);
+            console.log(`✉️ Client invoice email sent to ${targetEmail} for booking ${booking._id}`);
+        });
+    } catch (emailError) {
+        console.log("PDF/Email dispatch failed.", emailError.message);
+    }
+};
+
+// 🟢 NOTIFY PARTNER OF PAID RESERVATION BY EMAIL
+const notifyPartnerOfBooking = async (booking) => {
+    try {
+        const partner = await User.findById(booking.partnerId);
+        if (!partner || !partner.email) {
+            console.log(`No partner found or no email for partnerId ${booking.partnerId}`);
+            return;
+        }
+
+        const mailOptions = {
+            from: '"Airgo Concierge" <no-reply@airgo.ng>',
+            to: partner.email,
+            subject: `Confirmed Reservation: ${booking.itemName}`,
+            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Client Phone: ${booking.clientPhone || 'N/A'}\n- Check-in: ${new Date(booking.checkIn).toLocaleString()}\n- Check-out: ${new Date(booking.checkOut).toLocaleString()}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
+        };
+
+        if (process.env.RESEND_API_KEY) {
+            try {
+                const axios = require('axios');
+                await axios.post('https://api.resend.com/emails', {
+                    from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
+                    to: mailOptions.to,
+                    subject: mailOptions.subject,
+                    text: mailOptions.text
+                }, {
+                    headers: {
+                        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+                return;
+            } catch (apiError) {
+                console.log("❌ Resend Partner Email Error:", apiError.response?.data || apiError.message);
+            }
+        }
+
+        await transporter.sendMail(mailOptions);
+        console.log(`✉️ Partner notification email sent to ${partner.email} for booking ${booking._id}`);
+    } catch (err) {
+        console.error("Failed to notify partner by email:", err);
+    }
+};
+
+// 🟢 CONFIRM PAYMENT AND TRIGGER WORKFLOWS
+const confirmBookingPayment = async (bookingId, reference) => {
+    const booking = await Booking.findById(bookingId);
+    if (!booking) return null;
+
+    const oldStatus = booking.status;
+    booking.status = 'Paid';
+    if (reference) {
+        booking.paymentReference = reference;
+    }
+    await booking.save();
+
+    // Trigger confirmation workflows if transitioning to Paid status
+    if (oldStatus !== 'Paid') {
+        await creditAffiliate(booking);
+        await sendInvoiceToClient(booking);
+        await notifyPartnerOfBooking(booking);
+    }
+    return booking;
+};
+
 // 🟢 PREMIUM PDF GENERATION HELPER
 function generatePremiumPDF(booking, doc) {
     const { _id, clientName, itemName, itemType, checkIn, checkOut, totalPrice } = booking;
@@ -181,12 +299,9 @@ router.get('/', async (req, res) => {
         let bookings = await Booking.find(query).sort({ createdAt: -1 });
 
         if (redact) {
-            // Redact client details for partners
+            // Redact sensitive delivery address for partners, but keep client contact details visible so they know who is walking in
             bookings = bookings.map(booking => {
                 const b = booking.toObject();
-                b.clientName = 'Redacted for Privacy';
-                b.clientEmail = 'Redacted for Privacy';
-                b.clientPhone = 'Redacted for Privacy';
                 b.deliveryAddress = 'Redacted for Privacy';
                 return b;
             });
@@ -370,56 +485,8 @@ router.post('/', async (req, res) => {
 
         const savedBooking = await newBooking.save();
 
-        // 🟢 PDF GENERATION & EMAIL DISPATCH
-        try {
-            const doc = new PDFDocument({ margin: 50 });
-            let buffers = [];
-            doc.on('data', buffers.push.bind(buffers));
-
-            generatePremiumPDF(savedBooking, doc);
-            doc.end();
-
-            doc.on('end', async () => {
-                const pdfData = Buffer.concat(buffers);
-                const targetEmail = clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
-
-                const mailOptions = {
-                    from: '"Airgo Concierge" <no-reply@airgo.ng>',
-                    to: targetEmail,
-                    subject: `Airgo Booking Confirmed: ${itemName}`,
-                    text: `Hello ${clientName || 'Guest'},\n\nYour reservation for ${itemName} is secured in escrow. Find your official itinerary and invoice attached.\n\nThank you for choosing Airgo.`,
-                    attachments: [{ filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
-                };
-
-                if (process.env.RESEND_API_KEY) {
-                    try {
-                        const axios = require('axios');
-                        await axios.post('https://api.resend.com/emails', {
-                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
-                            to: mailOptions.to,
-                            subject: mailOptions.subject,
-                            text: mailOptions.text,
-                            attachments: [{
-                                filename: `Airgo_Invoice_${savedBooking._id.toString().substring(0, 8)}.pdf`,
-                                content: pdfData.toString('base64')
-                            }]
-                        }, {
-                            headers: {
-                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                                'Content-Type': 'application/json'
-                            }
-                        });
-                        return;
-                    } catch (apiError) {
-                        console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
-                    }
-                }
-
-                await transporter.sendMail(mailOptions);
-            });
-        } catch (emailError) {
-            console.log("Booking saved, but PDF/Email failed.", emailError.message);
-        }
+        // 🟢 EMAIL DISPATCH
+        // Note: VAT Invoice email dispatch has been removed from creation and is now sent ONLY after payment is confirmed/paid.
 
         res.status(201).json({
             success: true,
@@ -437,6 +504,12 @@ router.post('/', async (req, res) => {
 router.put('/:id/status', async (req, res) => {
     try {
         const { status, paymentReference } = req.body;
+        if (status === 'Paid') {
+            const booking = await confirmBookingPayment(req.params.id, paymentReference);
+            if (!booking) return res.status(404).json({ message: "Booking not found" });
+            return res.status(200).json(booking);
+        }
+
         const booking = await Booking.findById(req.params.id);
         if (!booking) {
             return res.status(404).json({ message: "Booking not found" });
@@ -447,8 +520,8 @@ router.put('/:id/status', async (req, res) => {
         }
         await booking.save();
 
-        // Credit affiliate if paid
-        if (['Paid', 'Paid Out', 'Approved for Disbursement'].includes(status)) {
+        // Credit affiliate if approved/paid out
+        if (['Paid Out', 'Approved for Disbursement'].includes(status)) {
             await creditAffiliate(booking);
         }
 
@@ -695,4 +768,5 @@ router.delete('/:id', async (req, res) => {
     }
 });
 
+router.confirmBookingPayment = confirmBookingPayment;
 module.exports = router;

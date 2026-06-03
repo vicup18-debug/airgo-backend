@@ -99,35 +99,9 @@ app.post('/api/payments/webhook', async (req, res) => {
                 const bookingId = event.data.metadata?.bookingId;
                 
                 if (bookingId) {
-                    const booking = await Booking.findById(bookingId);
+                    const { confirmBookingPayment } = require('./routes/booking');
+                    const booking = await confirmBookingPayment(bookingId, reference);
                     if (booking) {
-                        booking.status = 'Paid';
-                        booking.paymentReference = reference;
-                        await booking.save();
-
-                        // Credit Affiliate if referred
-                        if (booking.referredBy && !booking.affiliateCredited) {
-                            try {
-                                const Affiliate = require('./models/affiliate');
-                                const affiliate = await Affiliate.findOne({ email: booking.referredBy.toLowerCase() });
-                                if (affiliate) {
-                                    const price = typeof booking.totalPrice === 'string'
-                                        ? parseInt(booking.totalPrice.replace(/[^0-9]/g, ''))
-                                        : Number(booking.totalPrice) || 0;
-                                    const rate = booking.itemType === 'hotel' ? 0.10 : 0.05;
-                                    const commission = Math.round(price * rate);
-                                    
-                                    affiliate.commissionEarned = (affiliate.commissionEarned || 0) + commission;
-                                    await affiliate.save();
-                                    
-                                    booking.affiliateCredited = true;
-                                    await booking.save();
-                                    console.log(`✅ Webhook: Credited affiliate ${affiliate.email} with ₦${commission.toLocaleString()}`);
-                                }
-                            } catch (affErr) {
-                                console.error("Webhook affiliate credit error:", affErr);
-                            }
-                        }
                         console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
                     }
                 }
