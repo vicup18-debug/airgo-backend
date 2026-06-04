@@ -235,6 +235,8 @@ router.post('/login', async (req, res) => {
             userId: user._id,
             name: user.name,
             email: user.email,
+            phone: user.phoneNumber,
+            phoneNumber: user.phoneNumber,
             role: user.role,
             isApproved: user.isApproved,
             partnerType: user.partnerType
@@ -436,6 +438,8 @@ router.post('/google', async (req, res) => {
             userId: user._id,
             name: user.name,
             email: user.email,
+            phone: user.phoneNumber,
+            phoneNumber: user.phoneNumber,
             role: user.role,
             isApproved: user.isApproved,
             isLinked
