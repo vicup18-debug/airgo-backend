@@ -60,6 +60,11 @@ const sendInvoiceToClient = async (booking) => {
             const pdfData = Buffer.concat(buffers);
             const targetEmail = booking.clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
 
+            if (targetEmail && targetEmail.toLowerCase().trim() === 'client@airgo.ng') {
+                console.log(`ℹ️ Skipping client invoice email dispatch to placeholder: ${targetEmail}`);
+                return;
+            }
+
             const mailOptions = {
                 from: '"Airgo Concierge" <no-reply@airgo.ng>',
                 to: targetEmail,
@@ -380,32 +385,37 @@ router.post('/', async (req, res) => {
                 
                 // Send welcome email with login credentials
                 try {
-                    const mailOptions = {
-                        from: '"Airgo Concierge" <no-reply@airgo.ng>',
-                        to: clientEmail.toLowerCase().trim(),
-                        subject: 'Welcome to Airgo - Account Created',
-                        text: `Hello ${clientName || 'Guest'},\n\nAn Airgo client account has been automatically created for you by our concierge admin.\n\nYour Login Credentials:\n- Email: ${clientEmail.toLowerCase().trim()}\n- Temporary Password: ${tempPassword}\n\nPlease log in at https://airgo.ng/login and change your password.\n\nBest regards,\nAirgo Team`,
-                        html: `<h3>Hello ${clientName || 'Guest'},</h3><p>An Airgo client account has been automatically created for you by our concierge admin.</p><p><strong>Your Login Credentials:</strong><br>- Email: <strong>${clientEmail.toLowerCase().trim()}</strong><br>- Temporary Password: <strong>${tempPassword}</strong></p><p>Please <a href="https://airgo.ng/login">log in here</a> and change your password in your settings.</p><p>Best regards,<br>Airgo Team</p>`
-                    };
-                    
-                    if (process.env.RESEND_API_KEY) {
-                        const axios = require('axios');
-                        await axios.post('https://api.resend.com/emails', {
-                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
-                            to: mailOptions.to,
-                            subject: mailOptions.subject,
-                            html: mailOptions.html,
-                            text: mailOptions.text
-                        }, {
-                            headers: {
-                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                                'Content-Type': 'application/json'
-                            }
-                        });
+                    const targetCleanEmail = clientEmail.toLowerCase().trim();
+                    if (targetCleanEmail === 'client@airgo.ng') {
+                        console.log("ℹ️ Skipping welcome credential email to placeholder: client@airgo.ng");
                     } else {
-                        await transporter.sendMail(mailOptions);
+                        const mailOptions = {
+                            from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                            to: targetCleanEmail,
+                            subject: 'Welcome to Airgo - Account Created',
+                            text: `Hello ${clientName || 'Guest'},\n\nAn Airgo client account has been automatically created for you by our concierge admin.\n\nYour Login Credentials:\n- Email: ${targetCleanEmail}\n- Temporary Password: ${tempPassword}\n\nPlease log in at https://airgo.ng/login and change your password.\n\nBest regards,\nAirgo Team`,
+                            html: `<h3>Hello ${clientName || 'Guest'},</h3><p>An Airgo client account has been automatically created for you by our concierge admin.</p><p><strong>Your Login Credentials:</strong><br>- Email: <strong>${targetCleanEmail}</strong><br>- Temporary Password: <strong>${tempPassword}</strong></p><p>Please <a href="https://airgo.ng/login">log in here</a> and change your password in your settings.</p><p>Best regards,<br>Airgo Team</p>`
+                        };
+                        
+                        if (process.env.RESEND_API_KEY) {
+                            const axios = require('axios');
+                            await axios.post('https://api.resend.com/emails', {
+                                from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                to: mailOptions.to,
+                                subject: mailOptions.subject,
+                                html: mailOptions.html,
+                                text: mailOptions.text
+                            }, {
+                                headers: {
+                                    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                    'Content-Type': 'application/json'
+                                }
+                            });
+                        } else {
+                            await transporter.sendMail(mailOptions);
+                        }
+                        console.log(`✉️ Welcome credential email sent to new client: ${targetCleanEmail}`);
                     }
-                    console.log(`✉️ Welcome credential email sent to new client: ${clientEmail.toLowerCase().trim()}`);
                 } catch (emailError) {
                     console.log("❌ Failed to send welcome credential email:", emailError.message);
                 }
@@ -573,36 +583,40 @@ router.post('/', async (req, res) => {
         } else if (savedBooking.status === 'Pending Escrow' && savedBooking.clientEmail) {
             try {
                 const targetEmail = savedBooking.clientEmail;
-                const mailOptions = {
-                    from: '"Airgo Concierge" <no-reply@airgo.ng>',
-                    to: targetEmail,
-                    subject: `Airgo Reservation Received: ${savedBooking.itemName}`,
-                    text: `Hello ${savedBooking.clientName || 'Guest'},\n\nYour reservation for ${savedBooking.itemName} has been successfully created and is awaiting escrow payment.\n\nPlease sign in to your dashboard at https://airgo.ng/dashboard to complete the payment.\n\nThank you for choosing Airgo.`,
-                    html: `<h3>Hello ${savedBooking.clientName || 'Guest'},</h3><p>Your reservation for <strong>${savedBooking.itemName}</strong> has been successfully created and is awaiting escrow payment.</p><p>Please <a href="https://airgo.ng/dashboard">sign in to your dashboard</a> to complete the payment.</p><p>Thank you for choosing Airgo.</p>`
-                };
-
-                if (process.env.RESEND_API_KEY) {
-                    try {
-                        const axios = require('axios');
-                        await axios.post('https://api.resend.com/emails', {
-                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
-                            to: mailOptions.to,
-                            subject: mailOptions.subject,
-                            html: mailOptions.html,
-                            text: mailOptions.text
-                        }, {
-                            headers: {
-                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                                'Content-Type': 'application/json'
-                            }
-                        });
-                    } catch (apiError) {
-                        console.log("❌ Resend Creation Email Error:", apiError.response?.data || apiError.message);
-                    }
+                if (targetEmail.toLowerCase().trim() === 'client@airgo.ng') {
+                    console.log(`ℹ️ Skipping pending escrow email to placeholder: ${targetEmail}`);
                 } else {
-                    await transporter.sendMail(mailOptions);
+                    const mailOptions = {
+                        from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                        to: targetEmail,
+                        subject: `Airgo Reservation Received: ${savedBooking.itemName}`,
+                        text: `Hello ${savedBooking.clientName || 'Guest'},\n\nYour reservation for ${savedBooking.itemName} has been successfully created and is awaiting escrow payment.\n\nPlease sign in to your dashboard at https://airgo.ng/dashboard to complete the payment.\n\nThank you for choosing Airgo.`,
+                        html: `<h3>Hello ${savedBooking.clientName || 'Guest'},</h3><p>Your reservation for <strong>${savedBooking.itemName}</strong> has been successfully created and is awaiting escrow payment.</p><p>Please <a href="https://airgo.ng/dashboard">sign in to your dashboard</a> to complete the payment.</p><p>Thank you for choosing Airgo.</p>`
+                    };
+
+                    if (process.env.RESEND_API_KEY) {
+                        try {
+                            const axios = require('axios');
+                            await axios.post('https://api.resend.com/emails', {
+                                from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                to: mailOptions.to,
+                                subject: mailOptions.subject,
+                                html: mailOptions.html,
+                                text: mailOptions.text
+                            }, {
+                                headers: {
+                                    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                    'Content-Type': 'application/json'
+                                }
+                            });
+                        } catch (apiError) {
+                            console.log("❌ Resend Creation Email Error:", apiError.response?.data || apiError.message);
+                        }
+                    } else {
+                        await transporter.sendMail(mailOptions);
+                    }
+                    console.log(`✉️ Reservation notification email sent to ${targetEmail}`);
                 }
-                console.log(`✉️ Reservation notification email sent to ${targetEmail}`);
             } catch (emailError) {
                 console.log("Creation email dispatch failed.", emailError.message);
             }
