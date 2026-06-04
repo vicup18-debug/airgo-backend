@@ -175,81 +175,81 @@ function generatePremiumPDF(booking, doc) {
     doc.rect(0, 0, doc.page.width, 100).fill('#000080');
 
     // Title
-    doc.fillColor('#FFFFFF').fontSize(22).font('Helvetica-Bold').text('Airgo.ng', 50, 30);
-    doc.fontSize(9).font('Helvetica-Bold').text('VIP ESCROW CONCIERGE & SECURED INVENTORIES', 50, 58);
+    doc.fillColor('#FFFFFF').fontSize(24).font('Helvetica-Bold').text('Airgo.ng', 50, 30);
+    doc.fontSize(11).font('Helvetica-Bold').text('VIP ESCROW CONCIERGE & SECURED INVENTORIES', 50, 58);
     
     // Official Invoice Details (Right-aligned in header)
-    doc.fillColor('#FFB81C').fontSize(14).font('Helvetica-Bold').text('VAT INVOICE', doc.page.width - 200, 32, { align: 'right', width: 150 });
-    doc.fillColor('#E2E8F0').fontSize(8).font('Helvetica').text(`Ref: ${_id.toString().substring(0,18).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
-    doc.text(`Issued: ${new Date(booking.createdAt || Date.now()).toLocaleDateString()}`, doc.page.width - 200, 64, { align: 'right', width: 150 });
+    doc.fillColor('#FFB81C').fontSize(16).font('Helvetica-Bold').text('VAT INVOICE', doc.page.width - 200, 32, { align: 'right', width: 150 });
+    doc.fillColor('#E2E8F0').fontSize(10).font('Helvetica').text(`Ref: ${_id.toString().substring(0,18).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
+    doc.text(`Issued: ${new Date(booking.createdAt || Date.now()).toLocaleDateString()}`, doc.page.width - 200, 66, { align: 'right', width: 150 });
 
     let y = 130;
 
     // Customer & Vendor Section
-    doc.fillColor('#718096').fontSize(8).font('Helvetica-Bold').text('ISSUED TO:', 50, y);
+    doc.fillColor('#718096').fontSize(10).font('Helvetica-Bold').text('ISSUED TO:', 50, y);
     doc.text('ESTABLISHED INVENTORIES FOR:', 300, y);
 
-    y += 15;
-    doc.fillColor('#1A202C').fontSize(11).font('Helvetica-Bold').text(clientName || 'Valued Airgo Guest', 50, y);
+    y += 18;
+    doc.fillColor('#1A202C').fontSize(13).font('Helvetica-Bold').text(clientName || 'Valued Airgo Guest', 50, y);
     doc.text(itemName, 300, y);
 
-    y += 15;
-    doc.fillColor('#4A5568').fontSize(9).font('Helvetica').text(`Email: ${booking.clientEmail || 'N/A'}`, 50, y);
+    y += 18;
+    doc.fillColor('#4A5568').fontSize(11).font('Helvetica').text(`Email: ${booking.clientEmail || 'N/A'}`, 50, y);
     doc.text(`Category: ${itemType.toUpperCase()}`, 300, y);
-    y += 12;
+    y += 14;
     doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, y);
     doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, y);
     if (itemType === 'car' && booking.vehicleNumber) {
-        y += 12;
+        y += 14;
         doc.text(`Vehicle Plate No: ${booking.vehicleNumber}`, 300, y);
     }
 
-    y += 35;
+    y += 40;
     
     // Draw horizontal line separator
     doc.moveTo(50, y).lineTo(doc.page.width - 50, y).strokeColor('#E2E8F0').lineWidth(1).stroke();
 
-    y += 15;
+    y += 20;
     
     // Schedule details
-    doc.fillColor('#718096').fontSize(8).font('Helvetica-Bold').text('SERVICE TIMEFRAME SCHEDULE', 50, y);
-    y += 15;
+    doc.fillColor('#718096').fontSize(10).font('Helvetica-Bold').text('SERVICE TIMEFRAME SCHEDULE', 50, y);
+    y += 20;
     
-    doc.fillColor('#1A202C').fontSize(10).font('Helvetica-Bold');
+    doc.fillColor('#1A202C').fontSize(12).font('Helvetica-Bold');
     doc.text('Check-In / Pickup Date:', 50, y);
     doc.text(new Date(checkIn).toLocaleString(), 200, y);
     
-    y += 15;
+    y += 20;
     doc.text('Check-Out / Return Date:', 50, y);
     doc.text(new Date(checkOut).toLocaleString(), 200, y);
 
-    y += 30;
+    y += 35;
 
     // Billing Summary Card (Rounded grey background)
-    doc.roundedRect(50, y, doc.page.width - 100, 75, 12).fill('#F7FAFC');
+    doc.roundedRect(50, y, doc.page.width - 100, 80, 12).fill('#F7FAFC');
     
     // Content inside card
-    doc.fillColor('#4A5568').fontSize(9).font('Helvetica-Bold').text('ESCROW PAYMENT GUARANTEE SUMMARY', 65, y + 15);
+    doc.fillColor('#4A5568').fontSize(11).font('Helvetica-Bold').text('ESCROW PAYMENT GUARANTEE SUMMARY', 65, y + 15);
     
-    doc.fillColor('#000080').fontSize(18).font('Helvetica-Bold').text(`NGN ${numericPrice.toLocaleString()}`, 65, y + 35);
-    doc.fillColor('#10B981').fontSize(9).font('Helvetica-Bold').text('🛡️ SECURED IN AIRGO ESCROW PLATFORM', doc.page.width - 290, y + 38, { align: 'right', width: 220 });
+    doc.fillColor('#000080').fontSize(22).font('Helvetica-Bold').text(`NGN ${numericPrice.toLocaleString()}`, 65, y + 38);
+    doc.fillColor('#10B981').fontSize(11).font('Helvetica-Bold').text('🛡️ SECURED IN AIRGO ESCROW', doc.page.width - 290, y + 41, { align: 'right', width: 220 });
 
-    y += 105;
+    y += 115;
 
     // Refund policy card (amber bordered card)
-    doc.roundedRect(50, y, doc.page.width - 100, 65, 12).strokeColor('#FEE2E2').lineWidth(1.5).stroke();
-    doc.fillColor('#991B1B').fontSize(9).font('Helvetica-Bold').text('Cancellation & Refund Policy:', 65, y + 15);
+    doc.roundedRect(50, y, doc.page.width - 100, 75, 12).strokeColor('#FEE2E2').lineWidth(1.5).stroke();
+    doc.fillColor('#991B1B').fontSize(11).font('Helvetica-Bold').text('Cancellation & Refund Policy:', 65, y + 15);
     
     const refundAmount = numericPrice * 0.7;
-    doc.fillColor('#7F1D1D').fontSize(8).font('Helvetica').text(`This reservation is fully covered by the Airgo Escrow framework. Cancellations within the standard policy window are eligible for a 70% refund of NGN ${refundAmount.toLocaleString()} directly to the client's verified payout account.`, 65, y + 30, { width: doc.page.width - 130, align: 'left', lineGap: 2 });
+    doc.fillColor('#7F1D1D').fontSize(10).font('Helvetica').text(`This reservation is fully covered by the Airgo Escrow framework. Cancellations within the standard policy window are eligible for a 70% refund of NGN ${refundAmount.toLocaleString()} directly to the client's verified payout account.`, 65, y + 32, { width: doc.page.width - 130, align: 'left', lineGap: 2 });
 
     // Footer signature
-    y = doc.page.height - 100;
+    y = doc.page.height - 110;
     doc.moveTo(50, y).lineTo(doc.page.width - 50, y).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
     
     y += 15;
-    doc.fillColor('#718096').fontSize(7).font('Helvetica').text('Airgo.ng is a registered trademark of Airgo Operations Ltd. Payouts are protected under multi-sig partner protocols.', 50, y, { align: 'center', width: doc.page.width - 100 });
-    doc.text('For assistance, contact official concierge hotlines or dispatch services: support@airgo.ng', 50, y + 12, { align: 'center', width: doc.page.width - 100 });
+    doc.fillColor('#718096').fontSize(9).font('Helvetica').text('Airgo.ng is a registered trademark of Airgo Operations Ltd. Payouts are protected under multi-sig partner protocols.', 50, y, { align: 'center', width: doc.page.width - 100 });
+    doc.text('For assistance, contact official concierge hotlines or dispatch services: support@airgo.ng', 50, y + 14, { align: 'center', width: doc.page.width - 100 });
 }
 
 // Helper to get authenticated user from authorization header
@@ -701,6 +701,11 @@ router.get('/:id/invoice', async (req, res) => {
     try {
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        // Enforce invoice restriction: only available after payment has been confirmed
+        if (booking.status === 'Pending Escrow') {
+            return res.status(403).send("Invoice/receipt is only available after payment has been made and confirmed.");
+        }
 
         const doc = new PDFDocument({ margin: 50 });
         
