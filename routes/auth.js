@@ -264,13 +264,41 @@ router.get('/partners', async (req, res) => {
 // 🟢 APPROVE A PARTNER (For Superadmin Dashboard)
 router.put('/approve-partner/:id', async (req, res) => {
     try {
-        const updatedPartner = await User.findByIdAndUpdate(
-            req.params.id,
-            { isApproved: true },
-            { new: true } // Returns the updated document
-        ).select('-password');
+        const partner = await User.findById(req.params.id);
+        if (!partner) {
+            return res.status(404).json({ message: "Partner not found." });
+        }
 
-        res.status(200).json(updatedPartner);
+        partner.isApproved = true;
+        await partner.save();
+
+        // Send approval email to partner
+        try {
+            const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
+            await sendMailWithPreview({
+                from: `"Airgo Concierge" <no-reply@airgo.ng>`,
+                to: partner.email,
+                subject: 'Airgo Partner Application Approved!',
+                html: `
+                    <h3>Hello ${partner.name || 'Partner'},</h3>
+                    <p>We are excited to inform you that your registration as an Airgo partner has been officially approved!</p>
+                    <p>You can now log in to your partner dashboard to list your properties/vehicles and manage reservations.</p>
+                    <p>Login URL: <a href="https://airgo.ng/login">https://airgo.ng/login</a></p>
+                    <br>
+                    <p>Thank you for partnering with Airgo!</p>
+                    <p>Best regards,<br>Airgo Operations Team</p>
+                `,
+                text: `Hello ${partner.name || 'Partner'},\n\nWe are excited to inform you that your registration as an Airgo partner has been officially approved!\n\nYou can now log in to your partner dashboard to list your properties/vehicles and manage reservations.\n\nLogin URL: https://airgo.ng/login\n\nThank you for partnering with Airgo!\n\nBest regards,\nAirgo Operations Team`
+            });
+            console.log(`✉️ Partner approval notification email sent to ${partner.email}`);
+        } catch (emailErr) {
+            console.error("❌ Failed to send partner approval email:", emailErr.message);
+        }
+
+        const updatedPartnerObj = partner.toObject();
+        delete updatedPartnerObj.password;
+
+        res.status(200).json(updatedPartnerObj);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -446,6 +474,111 @@ router.post('/google', async (req, res) => {
         });
     } catch (error) {
         res.status(400).json({ message: "Google Sign-In failed.", error: error.message });
+    }
+});
+
+// 🟢 8. POST: Support Ticket / Contact Enquiry
+router.post('/support', async (req, res) => {
+    try {
+        const { name, email, subject, message } = req.body;
+        if (!name || !email || !message) {
+            return res.status(400).json({ message: "Name, email, and message are required." });
+        }
+
+        // Send email to Airgo Support
+        await sendMailWithPreview({
+            from: `"Airgo Support Form" <no-reply@airgo.ng>`,
+            to: `support@airgo.ng, airgotravelandtour@gmail.com`,
+            subject: `Airgo Enquiry: ${subject} - ${name}`,
+            html: `
+                <h3>New Support/Enquiry Message</h3>
+                <p><strong>Name:</strong> ${name}</p>
+                <p><strong>Email:</strong> ${email}</p>
+                <p><strong>Subject:</strong> ${subject}</p>
+                <p><strong>Message:</strong></p>
+                <div style="padding: 10px; background-color: #f3f4f6; border-radius: 8px; border: 1px solid #e5e7eb;">
+                    ${message.replace(/\n/g, '<br>')}
+                </div>
+            `,
+            text: `New Support/Enquiry Message\n\nName: ${name}\nEmail: ${email}\nSubject: ${subject}\nMessage:\n${message}`
+        });
+
+        // Optionally send a auto-response email to the client
+        try {
+            await sendMailWithPreview({
+                from: `"Airgo Concierge" <no-reply@airgo.ng>`,
+                to: email,
+                subject: `Airgo Enquiry Received: ${subject}`,
+                html: `
+                    <h3>Hello ${name},</h3>
+                    <p>Thank you for reaching out to Airgo. We have received your inquiry regarding <strong>"${subject}"</strong> and our concierge team will get back to you as soon as possible.</p>
+                    <p>For urgent requests, please contact our 24/7 hotline at +234 707 834 4409.</p>
+                    <br>
+                    <p>Best regards,</p>
+                    <p><strong>Airgo Team</strong></p>
+                `,
+                text: `Hello ${name},\n\nThank you for reaching out to Airgo. We have received your inquiry regarding "${subject}" and our concierge team will get back to you as soon as possible.\n\nFor urgent requests, please contact our 24/7 hotline at +234 707 834 4409.\n\nBest regards,\nAirgo Team`
+            });
+        } catch (clientErr) {
+            console.error("Auto-response email to client failed:", clientErr.message);
+        }
+
+        res.status(200).json({ message: "Support ticket received and email dispatched." });
+    } catch (error) {
+        console.error("Error processing support ticket:", error);
+        res.status(500).json({ message: "Server error processing support ticket." });
+    }
+});
+
+// 🟢 UPDATE USER PROFILE DETAILS (Task 10)
+router.put('/profile/:id', async (req, res) => {
+    try {
+        const { name, email, phoneNumber, businessName, businessAddress, cacNumber } = req.body;
+        const user = await User.findById(req.params.id);
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        // Email format validation
+        if (email) {
+            const normalizedEmail = email.trim().toLowerCase();
+            const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+            if (!emailRegex.test(normalizedEmail)) {
+                return res.status(400).json({ message: "Invalid email format." });
+            }
+            // Check if email is being updated and is already in use by another user
+            if (normalizedEmail !== user.email) {
+                const existingUser = await User.findOne({ email: normalizedEmail });
+                if (existingUser) {
+                    return res.status(400).json({ message: "Email is already in use by another account." });
+                }
+                user.email = normalizedEmail;
+            }
+        }
+
+        // Phone format validation
+        if (phoneNumber) {
+            const phoneRegex = /^\+?[0-9]{10,15}$/;
+            if (!phoneRegex.test(phoneNumber.trim())) {
+                return res.status(400).json({ message: "Invalid phone number format." });
+            }
+            user.phoneNumber = phoneNumber;
+        }
+
+        if (name !== undefined) user.name = name;
+        if (businessName !== undefined) user.businessName = businessName;
+        if (businessAddress !== undefined) user.businessAddress = businessAddress;
+        if (cacNumber !== undefined) user.cacNumber = cacNumber;
+
+        await user.save();
+
+        // Return updated user object without password
+        const updatedUser = user.toObject();
+        delete updatedUser.password;
+
+        res.status(200).json({ message: "Profile updated successfully!", user: updatedUser });
+    } catch (error) {
+        res.status(500).json({ message: "Server error updating profile", error: error.message });
     }
 });
 

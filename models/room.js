@@ -12,6 +12,7 @@ const roomSchema = new mongoose.Schema({
     totalAllocated: { type: Number, required: true }, // Total rooms of this tier dedicated to Airgo
     discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     amenities: { type: String }, // e.g., "High-speed WiFi, Private Pool, Complimentary Champagne"
+    description: { type: String }, // 🟢 NEW: Apartment details (rooms, parlour, kitchen)
     image: { type: String, required: true },
     images: [{ type: String }],
     previewImage: { type: String },

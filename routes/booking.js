@@ -8,6 +8,74 @@ const Booking = require('../models/booking');
 const Room = require('../models/room'); 
 const Car = require('../models/cars'); 
 
+const releaseInventory = async (booking) => {
+    try {
+        if (booking.itemType === 'hotel') {
+            const Room = require('../models/room');
+            const selectedTier = await Room.findById(booking.itemId);
+            if (selectedTier) {
+                const startStr = booking.checkIn.split('T')[0];
+                const endStr = booking.checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
+                while (d < endD) {
+                    const day = d.toISOString().split('T')[0];
+                    const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
+                    }
+                    d.setUTCDate(d.getUTCDate() + 1);
+                }
+                await selectedTier.save();
+            }
+        } else if (booking.itemType === 'car') {
+            const selectedCar = await Car.findById(booking.itemId);
+            if (selectedCar && selectedCar.bookedDates) {
+                const startStr = booking.checkIn.split('T')[0];
+                const endStr = booking.checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
+                while (d < endD) {
+                    const day = d.toISOString().split('T')[0];
+                    const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                    }
+                    d.setUTCDate(d.getUTCDate() + 1);
+                }
+                await selectedCar.save();
+            }
+        }
+    } catch (err) {
+        console.error(`Error releasing inventory for booking ${booking._id}:`, err);
+    }
+};
+
+const autoCancelPendingBookings = async () => {
+    try {
+        const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
+        const expiredBookings = await Booking.find({
+            status: 'Pending Escrow',
+            createdAt: { $lt: twentyMinutesAgo }
+        });
+
+        if (expiredBookings.length > 0) {
+            console.log(`⏰ Found ${expiredBookings.length} expired Pending Escrow bookings to auto-cancel.`);
+            for (let booking of expiredBookings) {
+                await releaseInventory(booking);
+                booking.status = 'Cancelled';
+                await booking.save();
+                console.log(`❌ Auto-cancelled expired booking ${booking._id}`);
+            }
+        }
+    } catch (error) {
+        console.error("Error running auto-cancellation job:", error);
+    }
+};
+
+// Run the auto-cancellation check every 1 minute
+setInterval(autoCancelPendingBookings, 60 * 1000);
+
 // 🟢 MOCK EMAIL TRANSPORT
 const transporter = nodemailer.createTransport({
     host: 'smtp.gmail.com',
@@ -862,45 +930,11 @@ router.delete('/:id', async (req, res) => {
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
-        // Release inventory dates
-        if (booking.itemType === 'hotel') {
-            const selectedTier = await Room.findById(booking.itemId);
-            if (selectedTier) {
-                const startStr = booking.checkIn.split('T')[0];
-                const endStr = booking.checkOut.split('T')[0];
-                let d = new Date(startStr + 'T00:00:00.000Z');
-                const endD = new Date(endStr + 'T00:00:00.000Z');
-                while (d < endD) {
-                    const day = d.toISOString().split('T')[0];
-                    const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
-                    if (dayIndex > -1) {
-                        selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
-                    }
-                    d.setUTCDate(d.getUTCDate() + 1);
-                }
-                await selectedTier.save();
-            }
-        } else if (booking.itemType === 'car') {
-            const selectedCar = await Car.findById(booking.itemId);
-            if (selectedCar && selectedCar.bookedDates) {
-                const startStr = booking.checkIn.split('T')[0];
-                const endStr = booking.checkOut.split('T')[0];
-                let d = new Date(startStr + 'T00:00:00.000Z');
-                const endD = new Date(endStr + 'T00:00:00.000Z');
-                while (d < endD) {
-                    const day = d.toISOString().split('T')[0];
-                    const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
-                    if (dayIndex > -1) {
-                        selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
-                    }
-                    d.setUTCDate(d.getUTCDate() + 1);
-                }
-                await selectedCar.save();
-            }
-        }
+        await releaseInventory(booking);
 
-        await Booking.findByIdAndDelete(req.params.id);
-        res.status(200).json({ message: "Booking cancelled and inventory released successfully!" });
+        booking.status = 'Archived';
+        await booking.save();
+        res.status(200).json({ message: "Booking archived and inventory released successfully!" });
     } catch (error) {
         console.error("Error cancelling booking:", error);
         res.status(500).json({ message: "Server error cancelling booking." });
