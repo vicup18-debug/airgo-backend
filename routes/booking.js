@@ -7,6 +7,7 @@ const User = require('../models/user');
 const Booking = require('../models/booking');
 const Room = require('../models/room'); 
 const Car = require('../models/cars'); 
+const AuditLog = require('../models/auditLog');
 
 const releaseInventory = async (booking) => {
     try {
@@ -413,6 +414,16 @@ router.get('/user/:userId', async (req, res) => {
 // 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
 router.post('/', async (req, res) => {
     try {
+        const authUser = await getAuthUser(req);
+        let createdBy = 'client';
+        if (authUser) {
+            if (authUser.role === 'admin') {
+                createdBy = authUser.email;
+            } else {
+                createdBy = authUser.role;
+            }
+        }
+
         let {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
@@ -640,10 +651,42 @@ router.post('/', async (req, res) => {
             status: status || 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress,
             vehicleNumber,
-            referredBy
+            referredBy,
+            createdBy
         });
 
         const savedBooking = await newBooking.save();
+
+        // Write to AuditLog
+        try {
+            const auditData = {
+                bookingId: savedBooking._id.toString(),
+                action: 'CREATE_BOOKING',
+                details: {
+                    clientName,
+                    clientEmail,
+                    itemName,
+                    itemType,
+                    totalPrice: finalPriceString,
+                    status: savedBooking.status,
+                    createdBy
+                }
+            };
+            if (authUser) {
+                auditData.actorId = authUser._id.toString();
+                auditData.actorEmail = authUser.email;
+                auditData.actorName = authUser.name;
+                auditData.actorRole = authUser.role;
+            } else {
+                auditData.actorEmail = 'anonymous@airgo.ng';
+                auditData.actorName = 'Anonymous Client';
+                auditData.actorRole = 'client';
+            }
+            const logEntry = new AuditLog(auditData);
+            await logEntry.save();
+        } catch (auditErr) {
+            console.error("Failed to write audit log for booking creation:", auditErr.message);
+        }
 
         // 🟢 EMAIL DISPATCH & WORKFLOW TRIGGERS
         if (savedBooking.status === 'Paid') {
@@ -705,17 +748,53 @@ router.post('/', async (req, res) => {
 // 🟢 4. PUT: Update Booking Status (e.g. Disburse/Paid Out)
 router.put('/:id/status', async (req, res) => {
     try {
-        const { status, paymentReference } = req.body;
-        if (status === 'Paid') {
-            const booking = await confirmBookingPayment(req.params.id, paymentReference);
-            if (!booking) return res.status(404).json({ message: "Booking not found" });
-            return res.status(200).json(booking);
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
+        const { status, paymentReference } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) {
             return res.status(404).json({ message: "Booking not found" });
         }
+
+        const isOwner = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+
+        if (!isAdmin) {
+            if (isOwner && status === 'Paid') {
+                if (booking.status !== 'Pending Escrow') {
+                    return res.status(400).json({ message: "Status update forbidden. Booking is not pending." });
+                }
+            } else {
+                return res.status(403).json({ message: "Forbidden. You do not have permission to update this booking status." });
+            }
+        }
+
+        const oldStatus = booking.status;
+        if (status === 'Paid') {
+            const updatedBooking = await confirmBookingPayment(req.params.id, paymentReference);
+            if (!updatedBooking) return res.status(404).json({ message: "Booking not found" });
+
+            try {
+                const logEntry = new AuditLog({
+                    actorId: authUser._id.toString(),
+                    actorEmail: authUser.email,
+                    actorName: authUser.name,
+                    actorRole: authUser.role,
+                    action: 'UPDATE_BOOKING_STATUS',
+                    bookingId: updatedBooking._id.toString(),
+                    details: { oldStatus, newStatus: 'Paid' }
+                });
+                await logEntry.save();
+            } catch (err) {
+                console.error("Failed to write audit log for status change:", err.message);
+            }
+
+            return res.status(200).json(updatedBooking);
+        }
+
         booking.status = status;
         if (paymentReference) {
             booking.paymentReference = paymentReference;
@@ -725,6 +804,21 @@ router.put('/:id/status', async (req, res) => {
         // Credit affiliate if approved/paid out
         if (['Paid Out', 'Approved for Disbursement'].includes(status)) {
             await creditAffiliate(booking);
+        }
+
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'UPDATE_BOOKING_STATUS',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: status }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for status change:", err.message);
         }
 
         res.status(200).json(booking);
@@ -737,9 +831,38 @@ router.put('/:id/status', async (req, res) => {
 // 🟢 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
         let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
+
+        // Security check: Only admin OR the booking owner can edit
+        const isOwner = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isAdmin && !isOwner) {
+            return res.status(403).json({ message: "Forbidden. You do not have permission to modify this booking." });
+        }
+
+        // Lock paid reservations check: If the booking status is Paid, it cannot be modified.
+        const lockedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Completed'];
+        if (lockedStatuses.includes(booking.status)) {
+            return res.status(400).json({ message: "Security restriction: Paid bookings cannot be modified." });
+        }
+
+        const oldDetails = {
+            clientName: booking.clientName,
+            clientEmail: booking.clientEmail,
+            clientPhone: booking.clientPhone,
+            deliveryAddress: booking.deliveryAddress,
+            guests: booking.guests,
+            checkIn: booking.checkIn,
+            checkOut: booking.checkOut,
+            totalPrice: booking.totalPrice
+        };
 
         // Email & Phone format validations
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -891,6 +1014,34 @@ router.put('/:id', async (req, res) => {
         booking.netPayout = gross * 0.95;
 
         await booking.save();
+
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'EDIT_BOOKING_DETAILS',
+                bookingId: booking._id.toString(),
+                details: {
+                    old: oldDetails,
+                    new: {
+                        clientName: booking.clientName,
+                        clientEmail: booking.clientEmail,
+                        clientPhone: booking.clientPhone,
+                        deliveryAddress: booking.deliveryAddress,
+                        guests: booking.guests,
+                        checkIn: booking.checkIn,
+                        checkOut: booking.checkOut,
+                        totalPrice: booking.totalPrice
+                    }
+                }
+            });
+            await logEntry.save();
+        } catch (auditErr) {
+            console.error("Failed to write audit log for booking edit:", auditErr.message);
+        }
+
         res.status(200).json({ message: "Booking corrected successfully!", booking });
     } catch (error) {
         console.error("Error editing booking:", error);
@@ -927,13 +1078,55 @@ router.get('/:id/invoice', async (req, res) => {
 // 🟢 7. DELETE: Cancel Booking & Release Inventory Matrix slots
 router.delete('/:id', async (req, res) => {
     try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
+        // Security check: Only admin OR the booking owner can cancel
+        const isOwner = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isAdmin && !isOwner) {
+            return res.status(403).json({ message: "Forbidden. You do not have permission to cancel this booking." });
+        }
+
+        // Lock paid reservations check: If the booking status is Paid, it cannot be deleted or archived.
+        const lockedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Completed'];
+        if (lockedStatuses.includes(booking.status)) {
+            return res.status(400).json({ message: "Security restriction: Paid bookings cannot be deleted or archived." });
+        }
+
         await releaseInventory(booking);
 
+        const oldStatus = booking.status;
         booking.status = 'Archived';
         await booking.save();
+
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'ARCHIVE_BOOKING',
+                bookingId: booking._id.toString(),
+                details: {
+                    oldStatus,
+                    newStatus: 'Archived',
+                    itemName: booking.itemName,
+                    itemType: booking.itemType,
+                    clientName: booking.clientName,
+                    clientEmail: booking.clientEmail
+                }
+            });
+            await logEntry.save();
+        } catch (auditErr) {
+            console.error("Failed to write audit log for booking archiving:", auditErr.message);
+        }
+
         res.status(200).json({ message: "Booking archived and inventory released successfully!" });
     } catch (error) {
         console.error("Error cancelling booking:", error);

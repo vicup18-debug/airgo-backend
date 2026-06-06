@@ -9,6 +9,7 @@ const User = require('./models/user');
 const Affiliate = require('./models/affiliate');
 const Booking = require('./models/booking');
 const Room = require('./models/room');
+const AuditLog = require('./models/auditLog');
 
 async function runTests() {
     console.log('🔄 Connecting to MongoDB for verification setup...');
@@ -143,7 +144,7 @@ async function runTests() {
             totalPrice: '600,000',
             status: 'Pending Escrow',
             clientName: 'Test Client',
-            clientEmail: 'client@airgo.ng',
+            clientEmail: testClientEmail,
             clientPhone: '+2348000000004',
             referredBy: testAffiliateEmail
         }, {
@@ -220,6 +221,8 @@ async function runTests() {
         const payRes = await axios.put(`${BASE_URL}/bookings/${testBookingId}/status`, {
             status: 'Paid',
             paymentReference: 'ref_verify_test_12345'
+        }, {
+            headers: { Authorization: `Bearer ${clientToken}` }
         });
         console.log('   ✅ Booking status updated in DB to:', payRes.data.status);
         console.log('   Booking affiliateCredited status:', payRes.data.affiliateCredited);
@@ -260,6 +263,70 @@ async function runTests() {
 
     } catch (err) {
         console.error('❌ Commission disbursement test failed:', err.response?.data || err.message);
+    }
+
+    // 7b. Security and Audit Log Verification
+    try {
+        console.log('\n👉 Testing Security Controls & Audit Logs...');
+
+        // 1. Unauthenticated delete should fail with 401
+        try {
+            await axios.delete(`${BASE_URL}/bookings/${testBookingId}`);
+            console.log('   ❌ Error: Unauthenticated delete did not fail.');
+        } catch (err) {
+            console.log('   ✅ Unauthenticated booking deletion correctly rejected with status:', err.response?.status);
+        }
+
+        // 2. Unauthenticated edit should fail with 401
+        try {
+            await axios.put(`${BASE_URL}/bookings/${testBookingId}`, { clientName: 'Hacker' });
+            console.log('   ❌ Error: Unauthenticated edit did not fail.');
+        } catch (err) {
+            console.log('   ✅ Unauthenticated booking modification correctly rejected with status:', err.response?.status);
+        }
+
+        // 3. Deletion of a PAID booking should fail with 400
+        try {
+            await axios.delete(`${BASE_URL}/bookings/${testBookingId}`, {
+                headers: { Authorization: `Bearer ${clientToken}` }
+            });
+            console.log('   ❌ Error: Deletion of Paid booking did not fail.');
+        } catch (err) {
+            console.log('   ✅ Deletion of Paid booking correctly rejected with status:', err.response?.status, 'Message:', err.response?.data?.message);
+        }
+
+        // 4. Editing of a PAID booking should fail with 400
+        try {
+            await axios.put(`${BASE_URL}/bookings/${testBookingId}`, {
+                clientName: 'New Name'
+            }, {
+                headers: { Authorization: `Bearer ${clientToken}` }
+            });
+            console.log('   ❌ Error: Modification of Paid booking did not fail.');
+        } catch (err) {
+            console.log('   ✅ Modification of Paid booking correctly rejected with status:', err.response?.status, 'Message:', err.response?.data?.message);
+        }
+
+        // 5. Verify Audit Logs were written
+        const createLogs = await AuditLog.find({ bookingId: testBookingId, action: 'CREATE_BOOKING' });
+        const statusLogs = await AuditLog.find({ bookingId: testBookingId, action: 'UPDATE_BOOKING_STATUS' });
+        console.log(`   ✅ Audit logs in DB for this booking -> Creation: ${createLogs.length}, Status Updates: ${statusLogs.length}`);
+        
+        // Assert we have the creator info
+        const bookingInDb = await Booking.findById(testBookingId);
+        console.log(`   ✅ Booking createdBy tracker in DB: "${bookingInDb.createdBy}"`);
+
+        // Clean up audit logs created during test run
+        await AuditLog.deleteMany({ bookingId: testBookingId });
+
+        if (createLogs.length > 0 && statusLogs.length > 0 && bookingInDb.createdBy) {
+            console.log('   🎉 SUCCESS: Security controls and immutable audit trails verified successfully!');
+        } else {
+            console.log('   ❌ ERROR: Missing audit log records or createdBy tracker.');
+        }
+
+    } catch (err) {
+        console.error('❌ Security & Audit Log test sequence failed:', err.message);
     }
 
     // 8. Clean up

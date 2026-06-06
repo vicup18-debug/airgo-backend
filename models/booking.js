@@ -38,6 +38,7 @@ const bookingSchema = new mongoose.Schema({
     vehicleNumber: { type: String },
     referredBy: { type: String },
     affiliateCredited: { type: Boolean, default: false },
+    createdBy: { type: String, default: 'client' },
 
     createdAt: { type: Date, default: Date.now }
 });
