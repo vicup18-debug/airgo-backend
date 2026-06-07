@@ -374,6 +374,43 @@ router.post('/verify-email', async (req, res) => {
     }
 });
 
+// 🟢 RESEND EMAIL VERIFICATION TOKEN
+router.post('/resend-verification', async (req, res) => {
+    try {
+        const { email } = req.body;
+        if (!email) {
+            return res.status(400).json({ message: "Email is required." });
+        }
+        const normalizedEmail = email.trim().toLowerCase();
+        const user = await User.findOne({ email: normalizedEmail });
+        if (!user) {
+            return res.status(404).json({ message: "No account found with this email." });
+        }
+        if (user.isEmailVerified) {
+            return res.status(400).json({ message: "This email address is already verified." });
+        }
+
+        const verificationToken = crypto.randomBytes(32).toString('hex');
+        user.verificationToken = verificationToken;
+        user.verificationTokenExpires = Date.now() + 24 * 3600000; // 24 hours
+        await user.save();
+
+        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
+        
+        sendMailWithPreview({
+            from: `"Airgo Security" <${emailUser}>`,
+            to: user.email,
+            subject: 'Verify your Airgo Account',
+            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
+        });
+
+        res.status(200).json({ message: "Verification email resent successfully. Please check your inbox." });
+    } catch (error) {
+        res.status(500).json({ message: "Server error.", error: error.message });
+    }
+});
+
 router.post('/forgot-password', async (req, res) => {
     try {
         const { email } = req.body;

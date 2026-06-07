@@ -187,7 +187,7 @@ const notifyPartnerOfBooking = async (booking) => {
             from: '"Airgo Concierge" <no-reply@airgo.ng>',
             to: partner.email,
             subject: `Confirmed Reservation: ${booking.itemName}`,
-            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Client Phone: ${booking.clientPhone || 'N/A'}\n- Check-in: ${new Date(booking.checkIn).toLocaleString()}\n- Check-out: ${new Date(booking.checkOut).toLocaleString()}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
+            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${new Date(booking.checkIn).toLocaleString()}\n- Check-out: ${new Date(booking.checkOut).toLocaleString()}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
         };
 
         if (process.env.RESEND_API_KEY) {
@@ -373,10 +373,12 @@ router.get('/', async (req, res) => {
         let bookings = await Booking.find(query).sort({ createdAt: -1 });
 
         if (redact) {
-            // Redact sensitive delivery address for partners, but keep client contact details visible so they know who is walking in
+            // Redact sensitive delivery address, email, and phone for partners
             bookings = bookings.map(booking => {
                 const b = booking.toObject();
                 b.deliveryAddress = 'Redacted for Privacy';
+                b.clientEmail = 'Redacted for Privacy';
+                b.clientPhone = 'Redacted for Privacy';
                 return b;
             });
         }
