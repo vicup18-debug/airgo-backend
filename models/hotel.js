@@ -5,6 +5,7 @@ const hotelSchema = new mongoose.Schema({
     location: { type: String, required: true },
     pricePerNight: { type: Number, required: true },
     image: { type: String, required: true },
+    description: String,
     amenities: String,
     availableRooms: { type: Number, default: 1 },
     partnerId: { type: String, default: 'Admin' }

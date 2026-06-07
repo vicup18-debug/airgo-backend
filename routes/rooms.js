@@ -46,6 +46,7 @@ router.post('/', async (req, res) => {
                 location: hotelAddress || 'Nigeria',
                 pricePerNight: Number(pricePerNight),
                 image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
+                description: description || '',
                 amenities: amenities || '',
                 availableRooms: Number(totalAllocated) || 1,
                 partnerId: partnerId
@@ -104,22 +105,25 @@ router.put('/:id', async (req, res) => {
 
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
         
-        // Also update matching Hotel pricePerNight if it exists
-        if (updates.hotelName && updates.pricePerNight) {
-            const Hotel = require('../models/hotel');
-            const hotel = await Hotel.findOne({ name: updates.hotelName });
+        // Also update matching Hotel details if it exists
+        const Hotel = require('../models/hotel');
+        const hotelNameToCheck = updates.hotelName || (updatedRoom ? updatedRoom.hotelName : null);
+        if (hotelNameToCheck) {
+            const hotel = await Hotel.findOne({ name: hotelNameToCheck, partnerId: updatedRoom.partnerId });
             if (hotel) {
-                // Keep lowest price category setting
-                const allRooms = await Room.find({ hotelName: updates.hotelName });
-                let lowest = updates.pricePerNight;
-                allRooms.forEach(r => {
-                    if (r._id.toString() !== req.params.id && r.pricePerNight < lowest) {
-                        lowest = r.pricePerNight;
-                    }
-                });
-                hotel.pricePerNight = lowest;
+                if (updates.pricePerNight !== undefined) {
+                    const allRooms = await Room.find({ hotelName: hotelNameToCheck, partnerId: updatedRoom.partnerId });
+                    let lowest = updates.pricePerNight;
+                    allRooms.forEach(r => {
+                        if (r._id.toString() !== req.params.id && r.pricePerNight < lowest) {
+                            lowest = r.pricePerNight;
+                        }
+                    });
+                    hotel.pricePerNight = lowest;
+                }
                 if (updates.hotelAddress) hotel.location = updates.hotelAddress;
                 if (updates.image) hotel.image = updates.image;
+                if (updates.description) hotel.description = updates.description;
                 await hotel.save();
             }
         }
