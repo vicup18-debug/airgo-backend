@@ -6,7 +6,7 @@ const userSchema = new mongoose.Schema({
     password: { type: String, required: true },
     role: {
         type: String,
-        enum: ['client', 'partner', 'admin'],
+        enum: ['client', 'partner', 'admin', 'driver'],
         default: 'client'
     },
 

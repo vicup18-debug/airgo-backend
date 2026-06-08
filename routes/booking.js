@@ -77,6 +77,71 @@ const autoCancelPendingBookings = async () => {
 // Run the auto-cancellation check every 1 minute
 setInterval(autoCancelPendingBookings, 60 * 1000);
 
+// Helper to notify drivers of a new car booking request
+const notifyDriversOfRequest = async (booking) => {
+    try {
+        if (booking.itemType !== 'car') return;
+
+        // Find all drivers in the system
+        const drivers = await User.find({ role: 'driver', isActive: true });
+        console.log(`📣 Dispatched request for car booking ${booking._id} to ${drivers.length} registered drivers.`);
+
+        // Log the driver notification event in AuditLog
+        const logEntry = new AuditLog({
+            actorEmail: 'system@airgo.ng',
+            actorName: 'Airgo Auto Dispatcher',
+            actorRole: 'admin',
+            action: 'DISPATCH_DRIVERS_NOTIFIED',
+            bookingId: booking._id.toString(),
+            details: {
+                carName: booking.itemName,
+                pickupAddress: booking.deliveryAddress,
+                rentalType: booking.rentalType,
+                fuelPlan: booking.fuelPlan,
+                travelScope: booking.travelScope,
+                driversCount: drivers.length
+            }
+        });
+        await logEntry.save();
+
+        // Email dispatch simulation to each driver
+        for (let driver of drivers) {
+            try {
+                const mailOptions = {
+                    from: '"Airgo Dispatch" <no-reply@airgo.ng>',
+                    to: driver.email,
+                    subject: `🚗 [Airgo Dispatch] New Car Request: ${booking.itemName}`,
+                    text: `Hello ${driver.name},\n\nA new car rental has been requested:\n- Vehicle: ${booking.itemName}\n- Service Type: ${booking.rentalType}\n- Fuel Option: ${booking.fuelPlan}\n- Travel Scope: ${booking.travelScope}\n- Pickup Location: ${booking.deliveryAddress}\n- Pickup: ${new Date(booking.checkIn).toLocaleString()}\n- Return: ${new Date(booking.checkOut).toLocaleString()}\n\nPlease log in to accept the dispatch.\n\nBest regards,\nAirgo Team`,
+                    html: `<h3>Hello ${driver.name},</h3><p>A new car rental has been requested:</p><ul><li>Vehicle: <strong>${booking.itemName}</strong></li><li>Service Type: <strong>${booking.rentalType}</strong></li><li>Fuel Option: <strong>${booking.fuelPlan}</strong></li><li>Travel Scope: <strong>${booking.travelScope}</strong></li><li>Pickup Location: <strong>${booking.deliveryAddress}</strong></li><li>Pickup Date: <strong>${new Date(booking.checkIn).toLocaleString()}</strong></li><li>Return Date: <strong>${new Date(booking.checkOut).toLocaleString()}</strong></li></ul><p>Please log in to your portal to accept the dispatch.</p><p>Best regards,<br>Airgo Team</p>`
+                };
+
+                if (process.env.RESEND_API_KEY) {
+                    const axios = require('axios');
+                    await axios.post('https://api.resend.com/emails', {
+                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                        to: mailOptions.to,
+                        subject: mailOptions.subject,
+                        html: mailOptions.html,
+                        text: mailOptions.text
+                    }, {
+                        headers: {
+                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                            'Content-Type': 'application/json'
+                        }
+                    });
+                } else {
+                    await transporter.sendMail(mailOptions);
+                }
+                console.log(`✉️ Dispatch email sent to driver: ${driver.email}`);
+            } catch (emailError) {
+                console.error(`❌ Failed to email driver ${driver.email}:`, emailError.message);
+            }
+        }
+    } catch (err) {
+        console.error("Error notifying drivers of car request:", err);
+    }
+};
+
 // 🟢 MOCK EMAIL TRANSPORT
 const transporter = nodemailer.createTransport({
     host: 'smtp.gmail.com',
@@ -430,7 +495,7 @@ router.post('/', async (req, res) => {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
             clientName, clientEmail, clientPhone, deliveryAddress,
-            referredBy
+            referredBy, rentalType, fuelPlan, travelScope
         } = req.body;
 
         // 🟢 RESOLVE CLIENT & DETAILS FROM DATABASE
@@ -601,7 +666,18 @@ router.post('/', async (req, res) => {
                 : selectedCar.price || 0;
             const discount = selectedCar.discountPercentage || 0;
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
-            computedPrice = discountedRate * activeDays;
+            
+            // Premium car pricing system calculation
+            const selectedRentalType = rentalType || 'Chauffeur Driven';
+            const selectedFuelPlan = fuelPlan || 'Self Fueling';
+            const selectedTravelScope = travelScope || 'Intra-City';
+            
+            let dailyExtra = 0;
+            if (selectedRentalType === 'Chauffeur Driven') dailyExtra += 15000;
+            if (selectedFuelPlan === 'Fuel Inclusive') dailyExtra += 25000;
+            if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
+            
+            computedPrice = (discountedRate + dailyExtra) * activeDays;
 
             const startStr = checkIn.split('T')[0];
             const endStr = checkOut.split('T')[0];
@@ -653,11 +729,19 @@ router.post('/', async (req, res) => {
             status: status || 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress,
             vehicleNumber,
+            rentalType: rentalType || 'Chauffeur Driven',
+            fuelPlan: fuelPlan || 'Self Fueling',
+            travelScope: travelScope || 'Intra-City',
             referredBy,
             createdBy
         });
 
         const savedBooking = await newBooking.save();
+
+        // Trigger asynchronous driver notification for car booking requests
+        if (savedBooking.itemType === 'car') {
+            notifyDriversOfRequest(savedBooking);
+        }
 
         // Write to AuditLog
         try {
@@ -1058,8 +1142,9 @@ router.get('/:id/invoice', async (req, res) => {
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
         // Enforce invoice restriction: only available after payment has been confirmed
-        if (booking.status === 'Pending Escrow') {
-            return res.status(403).send("Invoice/receipt is only available after payment has been made and confirmed.");
+        const allowedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'];
+        if (!allowedStatuses.includes(booking.status)) {
+            return res.status(403).send(`Invoice/receipt is not available for this booking status (status: ${booking.status}).`);
         }
 
         const doc = new PDFDocument({ margin: 50 });
