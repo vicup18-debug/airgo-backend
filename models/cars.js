@@ -3,7 +3,9 @@ const mongoose = require('mongoose');
 const carSchema = new mongoose.Schema({
     name: { type: String, required: true },
     type: { type: String, required: true },
-    price: { type: Number, required: true }, // Store as pure number (e.g., 350000)
+    netPrice: { type: Number, required: true }, // Net take-home pay for partner (e.g. 304348)
+    price: { type: Number, required: true }, // Calculated Retail Price (netPrice * 1.15)
+    markupPercentage: { type: Number, default: 15 }, // Standard platform markup percentage
     image: { type: String, required: true },
     images: [{ type: String }],
     previewImage: { type: String },

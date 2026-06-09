@@ -22,7 +22,12 @@ router.get('/', async (req, res) => {
 // POST a new car (Superadmin/Partner)
 router.post('/', async (req, res) => {
     try {
-        const newCar = new Car(req.body);
+        const carData = { ...req.body };
+        if (carData.netPrice !== undefined) {
+            carData.markupPercentage = 15;
+            carData.price = Math.round(Number(carData.netPrice) * 1.15);
+        }
+        const newCar = new Car(carData);
         const savedCar = await newCar.save();
         res.status(201).json(savedCar);
     } catch (err) {
@@ -46,7 +51,11 @@ router.put('/:id', async (req, res) => {
         const updates = {};
         if (req.body.name !== undefined) updates.name = req.body.name;
         if (req.body.type !== undefined) updates.type = req.body.type;
-        if (req.body.price !== undefined) updates.price = Number(req.body.price);
+        if (req.body.netPrice !== undefined) {
+            updates.netPrice = Number(req.body.netPrice);
+            updates.markupPercentage = 15;
+            updates.price = Math.round(updates.netPrice * 1.15);
+        }
         if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
         if (req.body.features !== undefined) updates.features = req.body.features;
         if (req.body.image !== undefined) updates.image = req.body.image;

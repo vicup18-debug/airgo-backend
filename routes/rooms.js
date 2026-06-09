@@ -19,14 +19,17 @@ router.get('/', async (req, res) => {
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', async (req, res) => {
     try {
-        const { partnerId, hotelName, hotelAddress, name, pricePerNight, totalAllocated, amenities, description, image, images, previewImage } = req.body;
+        const { partnerId, hotelName, hotelAddress, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
+        const calculatedPricePerNight = Math.round(Number(netPrice) * 1.15);
 
         const newRoom = new Room({
             partnerId,
             hotelName,
             hotelAddress,
             name,
-            pricePerNight: Number(pricePerNight),
+            netPrice: Number(netPrice),
+            pricePerNight: calculatedPricePerNight,
+            markupPercentage: 15,
             totalAllocated: Number(totalAllocated),
             amenities,
             description,
@@ -44,7 +47,7 @@ router.post('/', async (req, res) => {
             const newHotel = new Hotel({
                 name: hotelName,
                 location: hotelAddress || 'Nigeria',
-                pricePerNight: Number(pricePerNight),
+                pricePerNight: calculatedPricePerNight,
                 image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
                 description: description || '',
                 amenities: amenities || '',
@@ -54,8 +57,8 @@ router.post('/', async (req, res) => {
             await newHotel.save();
         } else {
             // Update hotel's pricePerNight if this new room has a lower price
-            if (Number(pricePerNight) < existingHotel.pricePerNight) {
-                existingHotel.pricePerNight = Number(pricePerNight);
+            if (calculatedPricePerNight < existingHotel.pricePerNight) {
+                existingHotel.pricePerNight = calculatedPricePerNight;
                 await existingHotel.save();
             }
         }
@@ -94,7 +97,11 @@ router.put('/:id', async (req, res) => {
         if (req.body.hotelName !== undefined) updates.hotelName = req.body.hotelName;
         if (req.body.hotelAddress !== undefined) updates.hotelAddress = req.body.hotelAddress;
         if (req.body.name !== undefined) updates.name = req.body.name;
-        if (req.body.pricePerNight !== undefined) updates.pricePerNight = Number(req.body.pricePerNight);
+        if (req.body.netPrice !== undefined) {
+            updates.netPrice = Number(req.body.netPrice);
+            updates.markupPercentage = 15;
+            updates.pricePerNight = Math.round(updates.netPrice * 1.15);
+        }
         if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);
         if (req.body.amenities !== undefined) updates.amenities = req.body.amenities;
