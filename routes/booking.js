@@ -9,6 +9,38 @@ const Room = require('../models/room');
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
 
+const formatDisplayDate = (dateStr, itemType) => {
+    if (!dateStr) return 'N/A';
+    try {
+        const parts = dateStr.split('T');
+        const datePart = parts[0];
+        
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const [year, month, day] = datePart.split('-').map(Number);
+        
+        if (!year || !month || !day) return dateStr;
+        
+        const formattedDate = `${months[month - 1]} ${day}, ${year}`;
+        
+        if (itemType === 'hotel') {
+            return `${formattedDate} at 12:00 PM`;
+        } else {
+            if (parts[1]) {
+                const [hourStr, minStr] = parts[1].split(':');
+                let hour = parseInt(hourStr, 10);
+                const min = minStr ? minStr.substring(0, 2) : '00';
+                const ampm = hour >= 12 ? 'PM' : 'AM';
+                hour = hour % 12;
+                hour = hour ? hour : 12;
+                return `${formattedDate} at ${hour}:${min} ${ampm}`;
+            }
+            return formattedDate;
+        }
+    } catch (e) {
+        return dateStr;
+    }
+};
+
 const releaseInventory = async (booking) => {
     try {
         if (booking.itemType === 'hotel') {
@@ -111,8 +143,8 @@ const notifyDriversOfRequest = async (booking) => {
                     from: '"Airgo Dispatch" <no-reply@airgo.ng>',
                     to: driver.email,
                     subject: `🚗 [Airgo Dispatch] New Car Request: ${booking.itemName}`,
-                    text: `Hello ${driver.name},\n\nA new car rental has been requested:\n- Vehicle: ${booking.itemName}\n- Service Type: ${booking.rentalType}\n- Fuel Option: ${booking.fuelPlan}\n- Travel Scope: ${booking.travelScope}\n- Pickup Location: ${booking.deliveryAddress}\n- Pickup: ${new Date(booking.checkIn).toLocaleString()}\n- Return: ${new Date(booking.checkOut).toLocaleString()}\n\nPlease log in to accept the dispatch.\n\nBest regards,\nAirgo Team`,
-                    html: `<h3>Hello ${driver.name},</h3><p>A new car rental has been requested:</p><ul><li>Vehicle: <strong>${booking.itemName}</strong></li><li>Service Type: <strong>${booking.rentalType}</strong></li><li>Fuel Option: <strong>${booking.fuelPlan}</strong></li><li>Travel Scope: <strong>${booking.travelScope}</strong></li><li>Pickup Location: <strong>${booking.deliveryAddress}</strong></li><li>Pickup Date: <strong>${new Date(booking.checkIn).toLocaleString()}</strong></li><li>Return Date: <strong>${new Date(booking.checkOut).toLocaleString()}</strong></li></ul><p>Please log in to your portal to accept the dispatch.</p><p>Best regards,<br>Airgo Team</p>`
+                    text: `Hello ${driver.name},\n\nA new car rental has been requested:\n- Vehicle: ${booking.itemName}\n- Service Type: ${booking.rentalType}\n- Fuel Option: ${booking.fuelPlan}\n- Travel Scope: ${booking.travelScope}\n- Pickup Location: ${booking.deliveryAddress}\n- Pickup: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Return: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n\nPlease log in to accept the dispatch.\n\nBest regards,\nAirgo Team`,
+                    html: `<h3>Hello ${driver.name},</h3><p>A new car rental has been requested:</p><ul><li>Vehicle: <strong>${booking.itemName}</strong></li><li>Service Type: <strong>${booking.rentalType}</strong></li><li>Fuel Option: <strong>${booking.fuelPlan}</strong></li><li>Travel Scope: <strong>${booking.travelScope}</strong></li><li>Pickup Location: <strong>${booking.deliveryAddress}</strong></li><li>Pickup Date: <strong>${formatDisplayDate(booking.checkIn, booking.itemType)}</strong></li><li>Return Date: <strong>${formatDisplayDate(booking.checkOut, booking.itemType)}</strong></li></ul><p>Please log in to your portal to accept the dispatch.</p><p>Best regards,<br>Airgo Team</p>`
                 };
 
                 if (process.env.RESEND_API_KEY) {
@@ -252,7 +284,7 @@ const notifyPartnerOfBooking = async (booking) => {
             from: '"Airgo Concierge" <no-reply@airgo.ng>',
             to: partner.email,
             subject: `Confirmed Reservation: ${booking.itemName}`,
-            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${new Date(booking.checkIn).toLocaleString()}\n- Check-out: ${new Date(booking.checkOut).toLocaleString()}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
+            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Check-out: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
         };
 
         if (process.env.RESEND_API_KEY) {
@@ -356,11 +388,11 @@ function generatePremiumPDF(booking, doc) {
     
     doc.fillColor('#1A202C').fontSize(12).font('Helvetica-Bold');
     doc.text('Check-In / Pickup Date:', 50, y);
-    doc.text(new Date(checkIn).toLocaleString(), 200, y);
+    doc.text(formatDisplayDate(checkIn, itemType), 200, y);
     
     y += 20;
     doc.text('Check-Out / Return Date:', 50, y);
-    doc.text(new Date(checkOut).toLocaleString(), 200, y);
+    doc.text(formatDisplayDate(checkOut, itemType), 200, y);
 
     y += 35;
 
@@ -413,6 +445,7 @@ async function getAuthUser(req) {
 // 🟢 1. GET ALL BOOKINGS
 router.get('/', async (req, res) => {
     try {
+        await autoCancelPendingBookings(); // Auto-cancel expired bookings before querying
         const user = await getAuthUser(req);
         if (!user) {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
@@ -458,6 +491,7 @@ router.get('/', async (req, res) => {
 // 🟢 2. GET BOOKINGS FOR SPECIFIC CLIENT/PARTNER
 router.get('/user/:userId', async (req, res) => {
     try {
+        await autoCancelPendingBookings(); // Auto-cancel expired bookings before querying
         const user = await getAuthUser(req);
         if (!user) {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
@@ -481,6 +515,7 @@ router.get('/user/:userId', async (req, res) => {
 // 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
 router.post('/', async (req, res) => {
     try {
+        await autoCancelPendingBookings(); // Clean up expired bookings to free up inventory before allocation check
         const authUser = await getAuthUser(req);
         let createdBy = 'client';
         if (authUser) {
