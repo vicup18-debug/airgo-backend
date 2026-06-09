@@ -8,9 +8,9 @@ const roomSchema = new mongoose.Schema({
 
     // Room category details
     name: { type: String, required: true }, // e.g., "Presidential Suite", "Executive King"
-    netPrice: { type: Number, required: true }, // Net take-home pay for partner (e.g. 86956)
-    pricePerNight: { type: Number, required: true }, // Calculated Retail Price (netPrice * 1.15)
-    markupPercentage: { type: Number, default: 15 }, // Standard platform markup percentage
+    netPrice: { type: Number }, // Net take-home pay for partner (e.g. 86956)
+    pricePerNight: { type: Number, required: true }, // Calculated Retail Price (netPrice * 1.10)
+    markupPercentage: { type: Number, default: 10 }, // Standard platform markup percentage
     totalAllocated: { type: Number, required: true }, // Total rooms of this tier dedicated to Airgo
     discountPercentage: { type: Number, default: 0 }, // 🟢 NEW: Partner Discount System
     amenities: { type: String }, // e.g., "High-speed WiFi, Private Pool, Complimentary Champagne"
@@ -26,5 +26,11 @@ const roomSchema = new mongoose.Schema({
         count: { type: Number, default: 1 } // Increments per booking on this day
     }]
 }, { timestamps: true });
+
+roomSchema.pre('save', function() {
+    if (this.netPrice === undefined || this.netPrice === null) {
+        this.netPrice = Math.round((this.pricePerNight || 0) / 1.10);
+    }
+});
 
 module.exports = mongoose.models.Room || mongoose.model('Room', roomSchema);

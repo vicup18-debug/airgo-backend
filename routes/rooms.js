@@ -20,7 +20,7 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
     try {
         const { partnerId, hotelName, hotelAddress, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
-        const calculatedPricePerNight = Math.round(Number(netPrice) * 1.15);
+        const calculatedPricePerNight = Math.round(Number(netPrice) * 1.10);
 
         const newRoom = new Room({
             partnerId,
@@ -29,7 +29,7 @@ router.post('/', async (req, res) => {
             name,
             netPrice: Number(netPrice),
             pricePerNight: calculatedPricePerNight,
-            markupPercentage: 15,
+            markupPercentage: 10,
             totalAllocated: Number(totalAllocated),
             amenities,
             description,
@@ -99,8 +99,8 @@ router.put('/:id', async (req, res) => {
         if (req.body.name !== undefined) updates.name = req.body.name;
         if (req.body.netPrice !== undefined) {
             updates.netPrice = Number(req.body.netPrice);
-            updates.markupPercentage = 15;
-            updates.pricePerNight = Math.round(updates.netPrice * 1.15);
+            updates.markupPercentage = 10;
+            updates.pricePerNight = Math.round(updates.netPrice * 1.10);
         }
         if (req.body.totalAllocated !== undefined) updates.totalAllocated = Number(req.body.totalAllocated);
         if (req.body.discountPercentage !== undefined) updates.discountPercentage = Number(req.body.discountPercentage);

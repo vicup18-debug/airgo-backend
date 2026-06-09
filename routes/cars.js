@@ -24,8 +24,8 @@ router.post('/', async (req, res) => {
     try {
         const carData = { ...req.body };
         if (carData.netPrice !== undefined) {
-            carData.markupPercentage = 15;
-            carData.price = Math.round(Number(carData.netPrice) * 1.15);
+            carData.markupPercentage = 10;
+            carData.price = Math.round(Number(carData.netPrice) * 1.10);
         }
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -53,8 +53,8 @@ router.put('/:id', async (req, res) => {
         if (req.body.type !== undefined) updates.type = req.body.type;
         if (req.body.netPrice !== undefined) {
             updates.netPrice = Number(req.body.netPrice);
-            updates.markupPercentage = 15;
-            updates.price = Math.round(updates.netPrice * 1.15);
+            updates.markupPercentage = 10;
+            updates.price = Math.round(updates.netPrice * 1.10);
         }
         if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
         if (req.body.features !== undefined) updates.features = req.body.features;
