@@ -1257,4 +1257,84 @@ router.delete('/:id', async (req, res) => {
 });
 
 router.confirmBookingPayment = confirmBookingPayment;
+
+// ✉️ RESEND BOOKING EMAILS
+router.post('/:id/resend-email', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Authorization check: Only admin, the client themselves, or the partner of the booking can resend
+        const isClient = authUser._id.toString() === booking.userId;
+        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isAdmin = authUser.role === 'admin';
+
+        if (!isClient && !isPartner && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. You are not authorized to resend emails for this booking." });
+        }
+
+        // Check status and dispatch appropriate emails
+        if (['Paid', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'].includes(booking.status)) {
+            // Resend invoice to client
+            await sendInvoiceToClient(booking);
+            // Resend notification to partner
+            await notifyPartnerOfBooking(booking);
+            
+            // If it is a car booking, also notify drivers
+            if (booking.itemType === 'car') {
+                if (typeof notifyDriversOfRequest === 'function') {
+                    await notifyDriversOfRequest(booking);
+                }
+            }
+            
+            return res.status(200).json({ message: "Confirmation emails resent successfully to client and partner." });
+        } else if (booking.status === 'Pending Escrow') {
+            // Resend pending escrow email to client
+            if (booking.clientEmail) {
+                const targetEmail = booking.clientEmail;
+                if (targetEmail.toLowerCase().trim() !== 'client@airgo.ng') {
+                    const mailOptions = {
+                        from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                        to: targetEmail,
+                        subject: `Airgo Reservation Received: ${booking.itemName} (Resent)`,
+                        text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation for ${booking.itemName} has been successfully created and is awaiting escrow payment.\n\nPlease sign in to your dashboard at https://airgo.ng/dashboard to complete the payment.\n\nThank you for choosing Airgo.`,
+                        html: `<h3>Hello ${booking.clientName || 'Guest'},</h3><p>Your reservation for <strong>${booking.itemName}</strong> has been successfully created and is awaiting escrow payment.</p><p>Please <a href="https://airgo.ng/dashboard">sign in to your dashboard</a> to complete the payment.</p><p>Thank you for choosing Airgo.</p>`
+                    };
+
+                    if (process.env.RESEND_API_KEY) {
+                        const axios = require('axios');
+                        await axios.post('https://api.resend.com/emails', {
+                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                            to: mailOptions.to,
+                            subject: mailOptions.subject,
+                            html: mailOptions.html,
+                            text: mailOptions.text
+                        }, {
+                            headers: {
+                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                'Content-Type': 'application/json'
+                            }
+                        });
+                    } else {
+                        await transporter.sendMail(mailOptions);
+                    }
+                }
+            }
+            return res.status(200).json({ message: "Pending escrow email resent successfully to client." });
+        } else {
+            return res.status(400).json({ message: "Cannot resend email for booking with current status." });
+        }
+    } catch (error) {
+        console.error("Resend email route error:", error);
+        res.status(500).json({ message: "Failed to resend email.", error: error.message });
+    }
+});
+
 module.exports = router;
