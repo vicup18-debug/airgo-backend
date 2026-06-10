@@ -36,6 +36,12 @@ const bookingSchema = new mongoose.Schema({
         default: 'Pending Escrow'
     },
     vehicleNumber: { type: String },
+    vehiclePlateUrl: { type: String },
+    vehiclePlateStatus: {
+        type: String,
+        enum: ['Pending', 'Verified', 'Rejected'],
+        default: 'Pending'
+    },
     rentalType: { type: String, enum: ['Chauffeur Driven', 'Self Drive'], default: 'Chauffeur Driven' },
     fuelPlan: { type: String, enum: ['Self Fueling', 'Fuel Inclusive'], default: 'Self Fueling' },
     travelScope: { type: String, enum: ['Intra-City', 'Inter-State'], default: 'Intra-City' },

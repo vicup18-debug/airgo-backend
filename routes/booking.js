@@ -971,15 +971,68 @@ router.put('/:id', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests } = req.body;
+        let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests, vehicleNumber, vehiclePlateUrl, vehiclePlateStatus } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
-        // Security check: Only admin OR the booking owner can edit
+        // Security check: Only admin OR the booking owner OR the booking partner can edit
         const isOwner = authUser._id.toString() === booking.userId;
+        const isPartner = authUser._id.toString() === booking.partnerId;
         const isAdmin = authUser.role === 'admin';
-        if (!isAdmin && !isOwner) {
+        if (!isAdmin && !isOwner && !isPartner) {
             return res.status(403).json({ message: "Forbidden. You do not have permission to modify this booking." });
+        }
+
+        // If a partner wants to update plate verification details, let them do it even if the booking status is locked (Paid, Paid Out, etc.)
+        if (isPartner && !isAdmin) {
+            let updated = false;
+            if (vehicleNumber !== undefined) {
+                booking.vehicleNumber = vehicleNumber;
+                updated = true;
+            }
+            if (vehiclePlateUrl !== undefined) {
+                booking.vehiclePlateUrl = vehiclePlateUrl;
+                updated = true;
+            }
+            if (vehiclePlateStatus !== undefined) {
+                booking.vehiclePlateStatus = vehiclePlateStatus;
+                updated = true;
+            }
+            if (!updated) {
+                return res.status(400).json({ message: "Partners are only permitted to update vehicle plate information." });
+            }
+            await booking.save();
+            return res.status(200).json({ message: "Booking plate details updated successfully!", booking });
+        }
+
+        // If the booking owner (client) wants to update the plate verification status, let them do it even if the status is locked
+        if (isOwner && !isAdmin) {
+            let updated = false;
+            if (vehiclePlateStatus !== undefined) {
+                booking.vehiclePlateStatus = vehiclePlateStatus;
+                updated = true;
+            }
+            const isOnlyPlateStatusUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
+                                            deliveryAddress === undefined && guests === undefined && checkIn === undefined && 
+                                            checkOut === undefined && vehicleNumber === undefined && vehiclePlateUrl === undefined;
+            if (updated && isOnlyPlateStatusUpdate) {
+                await booking.save();
+                return res.status(200).json({ message: "Plate verification status updated successfully by Client!", booking });
+            }
+        }
+
+        // Admins can also update plate information directly, regardless of status
+        if (isAdmin && (vehicleNumber !== undefined || vehiclePlateUrl !== undefined || vehiclePlateStatus !== undefined)) {
+            if (vehicleNumber !== undefined) booking.vehicleNumber = vehicleNumber;
+            if (vehiclePlateUrl !== undefined) booking.vehiclePlateUrl = vehiclePlateUrl;
+            if (vehiclePlateStatus !== undefined) booking.vehiclePlateStatus = vehiclePlateStatus;
+            
+            const isOnlyPlateUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
+                                      deliveryAddress === undefined && guests === undefined && checkIn === undefined && checkOut === undefined;
+            if (isOnlyPlateUpdate) {
+                await booking.save();
+                return res.status(200).json({ message: "Booking plate details updated successfully by Admin!", booking });
+            }
         }
 
         // Lock paid reservations check: If the booking status is Paid, it cannot be modified.
