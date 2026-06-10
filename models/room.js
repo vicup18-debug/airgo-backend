@@ -29,7 +29,7 @@ const roomSchema = new mongoose.Schema({
 
 roomSchema.pre('save', function() {
     if (this.netPrice === undefined || this.netPrice === null) {
-        this.netPrice = Math.round((this.pricePerNight || 0) / 1.10);
+        this.netPrice = this.pricePerNight || 0; // Commented out standard 1.10 markup/commission: Math.round((this.pricePerNight || 0) / 1.10)
     }
 });
 

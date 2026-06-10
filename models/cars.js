@@ -24,9 +24,20 @@ const carSchema = new mongoose.Schema({
     }]
 }, { timestamps: true });
 
-carSchema.pre('save', function() {
+carSchema.pre('save', async function() {
     if (this.netPrice === undefined || this.netPrice === null) {
-        this.netPrice = Math.round((this.price || 0) / 1.10);
+        try {
+            const User = mongoose.model('user'); // User model name in model/user.js is 'user'
+            const partner = await User.findById(this.partnerId);
+            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+            if (isShuttle) {
+                this.netPrice = Math.round((this.price || 0) * 0.90);
+            } else {
+                this.netPrice = Math.round((this.price || 0) / 1.10);
+            }
+        } catch (err) {
+            this.netPrice = Math.round((this.price || 0) / 1.10);
+        }
     }
 });
 

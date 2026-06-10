@@ -69,6 +69,7 @@ app.use('/api/rooms', roomRoutes);
 app.use('/api/cars', carRoutes);
 app.use('/api/newsletter', require('./routes/newsletter'));
 app.use('/api/affiliates', require('./routes/affiliates'));
+app.use('/api/chats', require('./routes/chats'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -128,6 +129,25 @@ mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db')
 // WebSocket Interaction Logic
 io.on('connection', (socket) => {
     console.log('⚡ Secure WebSocket Connection:', socket.id);
+
+    // Join a specific booking room
+    socket.on('join_booking_chat', ({ bookingId }) => {
+        socket.join(bookingId);
+        console.log(`👤 Socket ${socket.id} joined booking chat room: ${bookingId}`);
+    });
+
+    // Leave a specific booking room
+    socket.on('leave_booking_chat', ({ bookingId }) => {
+        socket.leave(bookingId);
+        console.log(`👤 Socket ${socket.id} left booking chat room: ${bookingId}`);
+    });
+
+    // Real-time message broadcast
+    socket.on('new_chat_message', (message) => {
+        // Broadcast the message to all participants in the room
+        io.to(message.bookingId).emit('receive_chat_message', message);
+        console.log(`✉️ Chat message broadcast in room ${message.bookingId}`);
+    });
 
     socket.on('disconnect', () => {
         console.log('User disconnected from WebSocket');

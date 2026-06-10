@@ -133,9 +133,9 @@ router.post('/register', async (req, res) => {
                 if (!cacNumber || !cacCertificateUrl) {
                     return res.status(400).json({ message: "Hotels and apartments must provide CAC number and certificate." });
                 }
-            } else if (partnerType === 'car') {
+            } else if (partnerType === 'car' || partnerType === 'shuttle') {
                 if (!driversLicenseUrl) {
-                    return res.status(400).json({ message: "Car rentals must provide a Driver's License." });
+                    return res.status(400).json({ message: "Car rentals and Airport Shuttles must provide a Driver's License." });
                 }
             }
         }

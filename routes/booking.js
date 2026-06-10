@@ -750,9 +750,23 @@ router.post('/', async (req, res) => {
             await selectedCar.save();
         }
 
+        let commissionRate = 0.05; // Default for standard car rental
+        if (itemType === 'hotel') {
+            commissionRate = 0.00; // 0% commission/markup for hotels for now
+        } else if (itemType === 'car') {
+            const selectedCar = await Car.findById(itemId);
+            if (selectedCar) {
+                const User = require('../models/user');
+                const partner = await User.findById(selectedCar.partnerId);
+                if (partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle')) {
+                    commissionRate = 0.10; // 10% commission for airport shuttles
+                }
+            }
+        }
+
         const finalPriceString = computedPrice > 0 ? computedPrice.toLocaleString() : totalPrice;
-        const commissionAmount = computedPrice > 0 ? computedPrice * 0.05 : 0;
-        const netPayout = computedPrice > 0 ? computedPrice * 0.95 : 0;
+        const commissionAmount = computedPrice > 0 ? Math.round(computedPrice * commissionRate) : 0;
+        const netPayout = computedPrice > 0 ? Math.round(computedPrice * (1 - commissionRate)) : 0;
 
         // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
@@ -1131,8 +1145,22 @@ router.put('/:id', async (req, res) => {
         
         // Recalculate escrow commission splits
         const gross = parseFloat(finalPriceString.replace(/[^0-9.-]+/g,"")) || 0;
-        booking.commissionAmount = gross * 0.05;
-        booking.netPayout = gross * 0.95;
+        let commissionRate = 0.05;
+        if (booking.itemType === 'hotel') {
+            commissionRate = 0.00;
+        } else if (booking.itemType === 'car') {
+            const Car = require('../models/cars');
+            const selectedCar = await Car.findById(booking.itemId);
+            if (selectedCar) {
+                const User = require('../models/user');
+                const partner = await User.findById(selectedCar.partnerId);
+                if (partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle')) {
+                    commissionRate = 0.10;
+                }
+            }
+        }
+        booking.commissionAmount = Math.round(gross * commissionRate);
+        booking.netPayout = Math.round(gross * (1 - commissionRate));
 
         await booking.save();
 

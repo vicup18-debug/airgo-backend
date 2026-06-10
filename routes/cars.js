@@ -24,8 +24,17 @@ router.post('/', async (req, res) => {
     try {
         const carData = { ...req.body };
         if (carData.netPrice !== undefined) {
-            carData.markupPercentage = 10;
-            carData.price = Math.round(Number(carData.netPrice) * 1.10);
+            const User = require('../models/user');
+            const partner = await User.findById(carData.partnerId);
+            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+            if (isShuttle) {
+                carData.price = Number(carData.netPrice); // stated amount is the retail price
+                carData.netPrice = Math.round(carData.price * 0.90); // 10% belongs to airgo
+                carData.markupPercentage = 10;
+            } else {
+                carData.markupPercentage = 10;
+                carData.price = Math.round(Number(carData.netPrice) * 1.10);
+            }
         }
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -52,9 +61,19 @@ router.put('/:id', async (req, res) => {
         if (req.body.name !== undefined) updates.name = req.body.name;
         if (req.body.type !== undefined) updates.type = req.body.type;
         if (req.body.netPrice !== undefined) {
-            updates.netPrice = Number(req.body.netPrice);
-            updates.markupPercentage = 10;
-            updates.price = Math.round(updates.netPrice * 1.10);
+            const car = await Car.findById(req.params.id);
+            const User = require('../models/user');
+            const partner = car ? await User.findById(car.partnerId) : null;
+            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+            if (isShuttle) {
+                updates.price = Number(req.body.netPrice);
+                updates.netPrice = Math.round(updates.price * 0.90);
+                updates.markupPercentage = 10;
+            } else {
+                updates.netPrice = Number(req.body.netPrice);
+                updates.markupPercentage = 10;
+                updates.price = Math.round(updates.netPrice * 1.10);
+            }
         }
         if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
         if (req.body.features !== undefined) updates.features = req.body.features;
