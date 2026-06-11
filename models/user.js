@@ -25,7 +25,7 @@ const userSchema = new mongoose.Schema({
 
     partnerType: {
         type: String,
-        enum: ['hotel', 'car', 'apartment', 'none'],
+        enum: ['hotel', 'car', 'apartment', 'none', 'shuttle', 'airport-shuttle'],
         default: 'none'
     },
 

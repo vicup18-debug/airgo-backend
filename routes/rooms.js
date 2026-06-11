@@ -9,8 +9,23 @@ router.get('/', async (req, res) => {
         const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
         const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
 
-        const rooms = await Room.find({ partnerId: { $nin: deletedPartnerIds } });
-        res.status(200).json(rooms);
+        const rooms = await Room.find({ partnerId: { $nin: deletedPartnerIds } }).lean();
+        
+        // Lookup partner accounts to map partnerType
+        const partnerIds = [...new Set(rooms.map(r => r.partnerId))];
+        const partners = await User.find({ _id: { $in: partnerIds } }, '_id partnerType');
+        
+        const partnerTypeMap = {};
+        partners.forEach(p => {
+            partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
+        });
+
+        const roomsWithPartnerType = rooms.map(r => ({
+            ...r,
+            partnerType: partnerTypeMap[r.partnerId.toString()] || 'hotel'
+        }));
+
+        res.status(200).json(roomsWithPartnerType);
     } catch (error) {
         res.status(500).json({ message: "Error fetching rooms", error: error.message });
     }
