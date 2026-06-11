@@ -3,9 +3,12 @@ const mongoose = require('mongoose');
 const carSchema = new mongoose.Schema({
     name: { type: String, required: true },
     type: { type: String, required: true },
-    netPrice: { type: Number }, // Net take-home pay for partner (e.g. 304348)
-    price: { type: Number, required: true }, // Calculated Retail Price (netPrice * 1.10)
-    markupPercentage: { type: Number, default: 10 }, // Standard platform markup percentage
+    netPrice: { type: Number }, // Net take-home pay for partner
+    retailPrice: { type: Number }, // Calculated Public Retail Price
+    price: { type: Number, required: true }, // Legacy price field (kept synced with retailPrice)
+    markupPercentage: { type: Number, default: 15 }, // Markup percentage for standard executive cars
+    commissionPercentage: { type: Number, default: 10 }, // Commission percentage for airport shuttles
+    vehicleCategory: { type: String, enum: ['car', 'shuttle'], default: 'car' }, // Distinguishes 'car' from 'shuttle'
     image: { type: String, required: true },
     images: [{ type: String }],
     previewImage: { type: String },
@@ -25,18 +28,50 @@ const carSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 carSchema.pre('save', async function() {
-    if (this.netPrice === undefined || this.netPrice === null) {
+    let isShuttle = this.vehicleCategory === 'shuttle';
+    if (!isShuttle) {
         try {
-            const User = mongoose.model('user'); // User model name in model/user.js is 'user'
+            const User = mongoose.model('user');
             const partner = await User.findById(this.partnerId);
-            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
-            if (isShuttle) {
-                this.netPrice = Math.round((this.price || 0) * 0.90);
-            } else {
-                this.netPrice = Math.round((this.price || 0) / 1.10);
+            if (partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle')) {
+                isShuttle = true;
+                this.vehicleCategory = 'shuttle';
             }
         } catch (err) {
-            this.netPrice = Math.round((this.price || 0) / 1.10);
+            // Ignore error
+        }
+    }
+
+    if (isShuttle) {
+        this.commissionPercentage = 10;
+        this.markupPercentage = undefined;
+        
+        const inputPrice = this.retailPrice !== undefined && this.retailPrice !== null ? this.retailPrice : (this.price !== undefined && this.price !== null ? this.price : 0);
+        if (inputPrice > 0) {
+            this.retailPrice = inputPrice;
+            this.price = inputPrice;
+            if (this.netPrice === undefined || this.netPrice === null) {
+                this.netPrice = Math.round(inputPrice * 0.90);
+            }
+        } else if (this.netPrice !== undefined && this.netPrice !== null) {
+            this.retailPrice = Math.round(this.netPrice / 0.90);
+            this.price = this.retailPrice;
+        }
+    } else {
+        this.markupPercentage = 15;
+        this.commissionPercentage = undefined;
+        this.vehicleCategory = 'car';
+
+        if (this.netPrice !== undefined && this.netPrice !== null) {
+            this.retailPrice = Math.round(this.netPrice * 1.15);
+            this.price = this.retailPrice;
+        } else {
+            const inputPrice = this.retailPrice !== undefined && this.retailPrice !== null ? this.retailPrice : (this.price !== undefined && this.price !== null ? this.price : 0);
+            if (inputPrice > 0) {
+                this.retailPrice = inputPrice;
+                this.price = inputPrice;
+                this.netPrice = Math.round(inputPrice / 1.15);
+            }
         }
     }
 });

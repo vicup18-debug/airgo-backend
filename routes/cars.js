@@ -1,18 +1,48 @@
 const express = require('express');
 const router = express.Router();
 const Car = require('../models/cars');
+const jwt = require('jsonwebtoken');
+const User = require('../models/user');
 
-// GET all available cars
+// Helper to get authenticated user from authorization header
+async function getAuthUser(req) {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return null;
+        }
+        const token = authHeader.split(' ')[1];
+        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (!decoded || !decoded.userId) {
+            return null;
+        }
+        return await User.findById(decoded.userId);
+    } catch (err) {
+        return null;
+    }
+}
+
+// GET all available cars (Securely redacts netPrice for non-admin/non-partner users)
 router.get('/', async (req, res) => {
     try {
-        const User = require('../models/user');
         const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
         const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
 
-        const cars = await Car.find({ 
+        const user = await getAuthUser(req);
+        const isAdminOrPartner = user && (user.role === 'admin' || user.role === 'partner');
+
+        let query = { 
             available: true,
             partnerId: { $nin: deletedPartnerIds }
-        }).sort({ createdAt: -1 });
+        };
+
+        let cars;
+        if (isAdminOrPartner) {
+            cars = await Car.find(query).sort({ createdAt: -1 });
+        } else {
+            cars = await Car.find(query).select('-netPrice').sort({ createdAt: -1 });
+        }
         res.status(200).json(cars);
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -23,19 +53,30 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
     try {
         const carData = { ...req.body };
-        if (carData.netPrice !== undefined) {
-            const User = require('../models/user');
+        let isShuttle = carData.vehicleCategory === 'shuttle';
+        if (!isShuttle && carData.partnerId) {
             const partner = await User.findById(carData.partnerId);
-            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
-            if (isShuttle) {
-                carData.price = Number(carData.netPrice); // stated amount is the retail price
-                carData.netPrice = Math.round(carData.price * 0.90); // 10% belongs to airgo
-                carData.markupPercentage = 10;
-            } else {
-                carData.markupPercentage = 10;
-                carData.price = Math.round(Number(carData.netPrice) * 1.10);
-            }
+            isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
         }
+
+        if (isShuttle) {
+            carData.vehicleCategory = 'shuttle';
+            carData.commissionPercentage = 10;
+            carData.markupPercentage = undefined;
+            const retail = carData.retailPrice !== undefined ? Number(carData.retailPrice) : (carData.netPrice !== undefined ? Number(carData.netPrice) : 0);
+            carData.retailPrice = retail;
+            carData.price = retail;
+            carData.netPrice = Math.round(retail * 0.90);
+        } else {
+            carData.vehicleCategory = 'car';
+            carData.markupPercentage = 15;
+            carData.commissionPercentage = undefined;
+            const net = carData.netPrice !== undefined ? Number(carData.netPrice) : (carData.retailPrice !== undefined ? Math.round(Number(carData.retailPrice) / 1.15) : 0);
+            carData.netPrice = net;
+            carData.retailPrice = Math.round(net * 1.15);
+            carData.price = carData.retailPrice;
+        }
+
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
         res.status(201).json(savedCar);
@@ -60,21 +101,35 @@ router.put('/:id', async (req, res) => {
         const updates = {};
         if (req.body.name !== undefined) updates.name = req.body.name;
         if (req.body.type !== undefined) updates.type = req.body.type;
-        if (req.body.netPrice !== undefined) {
+        if (req.body.vehicleCategory !== undefined) updates.vehicleCategory = req.body.vehicleCategory;
+
+        if (req.body.netPrice !== undefined || req.body.retailPrice !== undefined) {
             const car = await Car.findById(req.params.id);
-            const User = require('../models/user');
-            const partner = car ? await User.findById(car.partnerId) : null;
-            const isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+            let isShuttle = (req.body.vehicleCategory || (car && car.vehicleCategory)) === 'shuttle';
+            if (!isShuttle && car && car.partnerId) {
+                const partner = await User.findById(car.partnerId);
+                isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+            }
+
             if (isShuttle) {
-                updates.price = Number(req.body.netPrice);
-                updates.netPrice = Math.round(updates.price * 0.90);
-                updates.markupPercentage = 10;
+                updates.vehicleCategory = 'shuttle';
+                updates.commissionPercentage = 10;
+                updates.markupPercentage = undefined;
+                const retail = req.body.retailPrice !== undefined ? Number(req.body.retailPrice) : (req.body.netPrice !== undefined ? Number(req.body.netPrice) : 0);
+                updates.retailPrice = retail;
+                updates.price = retail;
+                updates.netPrice = Math.round(retail * 0.90);
             } else {
-                updates.netPrice = Number(req.body.netPrice);
-                updates.markupPercentage = 10;
-                updates.price = Math.round(updates.netPrice * 1.10);
+                updates.vehicleCategory = 'car';
+                updates.markupPercentage = 15;
+                updates.commissionPercentage = undefined;
+                const net = req.body.netPrice !== undefined ? Number(req.body.netPrice) : (req.body.retailPrice !== undefined ? Math.round(Number(req.body.retailPrice) / 1.15) : 0);
+                updates.netPrice = net;
+                updates.retailPrice = Math.round(net * 1.15);
+                updates.price = updates.retailPrice;
             }
         }
+
         if (req.body.capacity !== undefined) updates.capacity = req.body.capacity;
         if (req.body.features !== undefined) updates.features = req.body.features;
         if (req.body.image !== undefined) updates.image = req.body.image;

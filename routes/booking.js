@@ -750,23 +750,43 @@ router.post('/', async (req, res) => {
             await selectedCar.save();
         }
 
-        let commissionRate = 0.05; // Default for standard car rental
-        if (itemType === 'hotel') {
-            commissionRate = 0.00; // 0% commission/markup for hotels for now
-        } else if (itemType === 'car') {
-            const selectedCar = await Car.findById(itemId);
-            if (selectedCar) {
-                const User = require('../models/user');
-                const partner = await User.findById(selectedCar.partnerId);
-                if (partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle')) {
-                    commissionRate = 0.10; // 10% commission for airport shuttles
+        const gross = computedPrice > 0 ? computedPrice : (parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0);
+        let commissionAmount = 0;
+        let netPayout = 0;
+
+        if (gross > 0) {
+            if (itemType === 'hotel') {
+                commissionAmount = 0;
+                netPayout = gross;
+            } else if (itemType === 'car') {
+                const selectedCar = await Car.findById(itemId);
+                let isShuttle = selectedCar && (selectedCar.vehicleCategory === 'shuttle' || selectedCar.partnerType === 'shuttle');
+                if (!isShuttle && selectedCar) {
+                    const User = require('../models/user');
+                    const partner = await User.findById(selectedCar.partnerId);
+                    isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+                }
+
+                if (isShuttle) {
+                    commissionAmount = Math.round(gross * 0.10);
+                    netPayout = gross - commissionAmount;
+                } else if (selectedCar) {
+                    const discount = selectedCar.discountPercentage || 0;
+                    const baseNet = selectedCar.netPrice || Math.round((selectedCar.retailPrice || selectedCar.price) / 1.15) || 0;
+                    const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
+                    const dailyMarkup = baseRetail - baseNet;
+                    const scaledMarkup = Math.round(dailyMarkup * (1 - discount / 100)) * activeDays;
+
+                    commissionAmount = Math.min(gross, scaledMarkup);
+                    netPayout = gross - commissionAmount;
+                } else {
+                    commissionAmount = Math.round(gross * 0.05);
+                    netPayout = gross - commissionAmount;
                 }
             }
         }
 
-        const finalPriceString = computedPrice > 0 ? computedPrice.toLocaleString() : totalPrice;
-        const commissionAmount = computedPrice > 0 ? Math.round(computedPrice * commissionRate) : 0;
-        const netPayout = computedPrice > 0 ? Math.round(computedPrice * (1 - commissionRate)) : 0;
+        const finalPriceString = gross > 0 ? gross.toLocaleString() : totalPrice;
 
         // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
@@ -1178,8 +1198,20 @@ router.put('/:id', async (req, res) => {
                     await selectedCar.save();
 
                     // Recalculate price
-                    const rate = selectedCar.price * (1 - (selectedCar.discountPercentage || 0) / 100);
-                    finalPriceString = String(Math.round(rate * activeDays));
+                    const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
+                    const discount = selectedCar.discountPercentage || 0;
+                    const discountedRate = Math.round(baseRetail * (1 - discount / 100));
+
+                    const selectedRentalType = booking.rentalType || 'Chauffeur Driven';
+                    const selectedFuelPlan = booking.fuelPlan || 'Self Fueling';
+                    const selectedTravelScope = booking.travelScope || 'Intra-City';
+
+                    let dailyExtra = 0;
+                    if (selectedRentalType === 'Chauffeur Driven') dailyExtra += 15000;
+                    if (selectedFuelPlan === 'Fuel Inclusive') dailyExtra += 25000;
+                    if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
+
+                    finalPriceString = String(Math.round((discountedRate + dailyExtra) * activeDays));
                 }
             }
         }
@@ -1198,22 +1230,47 @@ router.put('/:id', async (req, res) => {
         
         // Recalculate escrow commission splits
         const gross = parseFloat(finalPriceString.replace(/[^0-9.-]+/g,"")) || 0;
-        let commissionRate = 0.05;
-        if (booking.itemType === 'hotel') {
-            commissionRate = 0.00;
-        } else if (booking.itemType === 'car') {
-            const Car = require('../models/cars');
-            const selectedCar = await Car.findById(booking.itemId);
-            if (selectedCar) {
-                const User = require('../models/user');
-                const partner = await User.findById(selectedCar.partnerId);
-                if (partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle')) {
-                    commissionRate = 0.10;
+        let commissionAmount = 0;
+        let netPayout = 0;
+
+        if (gross > 0) {
+            if (booking.itemType === 'hotel') {
+                commissionAmount = 0;
+                netPayout = gross;
+            } else if (booking.itemType === 'car') {
+                const Car = require('../models/cars');
+                const selectedCar = await Car.findById(booking.itemId);
+                let isShuttle = selectedCar && (selectedCar.vehicleCategory === 'shuttle' || selectedCar.partnerType === 'shuttle');
+                if (!isShuttle && selectedCar) {
+                    const User = require('../models/user');
+                    const partner = await User.findById(selectedCar.partnerId);
+                    isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+                }
+
+                if (isShuttle) {
+                    commissionAmount = Math.round(gross * 0.10);
+                    netPayout = gross - commissionAmount;
+                } else if (selectedCar) {
+                    const discount = selectedCar.discountPercentage || 0;
+                    const baseNet = selectedCar.netPrice || Math.round((selectedCar.retailPrice || selectedCar.price) / 1.15) || 0;
+                    const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
+                    const dailyMarkup = baseRetail - baseNet;
+
+                    // Recalculate days based on updated checkIn / checkOut
+                    const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
+                    const currentActiveDays = days > 0 ? days : 1;
+                    const scaledMarkup = Math.round(dailyMarkup * (1 - discount / 100)) * currentActiveDays;
+
+                    commissionAmount = Math.min(gross, scaledMarkup);
+                    netPayout = gross - commissionAmount;
+                } else {
+                    commissionAmount = Math.round(gross * 0.05);
+                    netPayout = gross - commissionAmount;
                 }
             }
         }
-        booking.commissionAmount = Math.round(gross * commissionRate);
-        booking.netPayout = Math.round(gross * (1 - commissionRate));
+        booking.commissionAmount = commissionAmount;
+        booking.netPayout = netPayout;
 
         await booking.save();
 
