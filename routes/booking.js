@@ -530,7 +530,8 @@ router.post('/', async (req, res) => {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status,
             clientName, clientEmail, clientPhone, deliveryAddress,
-            referredBy, rentalType, fuelPlan, travelScope
+            referredBy, rentalType, fuelPlan, travelScope,
+            isOffer, offerStatus, offeredPrice, counterPrice
         } = req.body;
 
         // 🟢 RESOLVE CLIENT & DETAILS FROM DATABASE
@@ -750,7 +751,12 @@ router.post('/', async (req, res) => {
             await selectedCar.save();
         }
 
-        const gross = computedPrice > 0 ? computedPrice : (parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0);
+        let gross;
+        if (isOffer) {
+            gross = parseFloat(offeredPrice.replace(/[^0-9.-]+/g,"")) || 0;
+        } else {
+            gross = computedPrice > 0 ? computedPrice : (parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0);
+        }
         let commissionAmount = 0;
         let netPayout = 0;
 
@@ -802,7 +808,11 @@ router.post('/', async (req, res) => {
             fuelPlan: fuelPlan || 'Self Fueling',
             travelScope: travelScope || 'Intra-City',
             referredBy,
-            createdBy
+            createdBy,
+            isOffer: isOffer || false,
+            offerStatus: offerStatus || 'None',
+            offeredPrice: offeredPrice || '',
+            counterPrice: counterPrice || ''
         });
 
         const savedBooking = await newBooking.save();
@@ -991,7 +1001,7 @@ router.put('/:id', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests, vehicleNumber, vehiclePlateUrl, vehiclePlateStatus } = req.body;
+        let { clientName, clientEmail, clientPhone, deliveryAddress, checkIn, checkOut, guests, vehicleNumber, vehiclePlateUrl, vehiclePlateStatus, isOffer, offerStatus, counterPrice, totalPrice } = req.body;
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
@@ -1018,11 +1028,25 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
+            if (offerStatus !== undefined) {
+                booking.offerStatus = offerStatus;
+                updated = true;
+                if (offerStatus === 'Accepted') {
+                    booking.status = 'Pending Escrow';
+                } else if (offerStatus === 'Rejected') {
+                    booking.status = 'Cancelled';
+                    await releaseInventory(booking);
+                }
+            }
+            if (counterPrice !== undefined) {
+                booking.counterPrice = counterPrice;
+                updated = true;
+            }
             if (!updated) {
-                return res.status(400).json({ message: "Partners are only permitted to update vehicle plate information." });
+                return res.status(400).json({ message: "Partners are only permitted to update vehicle plate and offer details." });
             }
             await booking.save();
-            return res.status(200).json({ message: "Booking plate details updated successfully!", booking });
+            return res.status(200).json({ message: "Booking updated successfully!", booking });
         }
 
         // If the booking owner (client) wants to update the plate verification status, let them do it even if the status is locked
@@ -1032,12 +1056,60 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
-            const isOnlyPlateStatusUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
+            if (offerStatus !== undefined) {
+                booking.offerStatus = offerStatus;
+                updated = true;
+                if (offerStatus === 'Accepted') {
+                    if (totalPrice !== undefined) {
+                        booking.totalPrice = totalPrice;
+                        // Re-calculate netPayout and commissionAmount based on new accepted totalPrice!
+                        const gross = parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
+                        if (gross > 0) {
+                            let commissionAmount = 0;
+                            let netPayout = 0;
+                            const selectedCar = await Car.findById(booking.itemId);
+                            let isShuttle = selectedCar && (selectedCar.vehicleCategory === 'shuttle' || selectedCar.partnerType === 'shuttle');
+                            if (!isShuttle && selectedCar) {
+                                const User = require('../models/user');
+                                const partner = await User.findById(selectedCar.partnerId);
+                                isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
+                            }
+
+                            const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
+                            const activeDays = days > 0 ? days : 1;
+
+                            if (isShuttle) {
+                                commissionAmount = Math.round(gross * 0.10);
+                                netPayout = gross - commissionAmount;
+                            } else if (selectedCar) {
+                                const discount = selectedCar.discountPercentage || 0;
+                                const baseNet = selectedCar.netPrice || Math.round((selectedCar.retailPrice || selectedCar.price) / 1.15) || 0;
+                                const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
+                                const dailyMarkup = baseRetail - baseNet;
+                                const scaledMarkup = Math.round(dailyMarkup * (1 - discount / 100)) * activeDays;
+
+                                commissionAmount = Math.min(gross, scaledMarkup);
+                                netPayout = gross - commissionAmount;
+                            } else {
+                                commissionAmount = Math.round(gross * 0.05);
+                                netPayout = gross - commissionAmount;
+                            }
+                            booking.commissionAmount = commissionAmount;
+                            booking.netPayout = netPayout;
+                        }
+                    }
+                    booking.status = 'Pending Escrow';
+                } else if (offerStatus === 'Rejected') {
+                    booking.status = 'Cancelled';
+                    await releaseInventory(booking);
+                }
+            }
+            const isOnlyPlateOrOfferUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
                                             deliveryAddress === undefined && guests === undefined && checkIn === undefined && 
                                             checkOut === undefined && vehicleNumber === undefined && vehiclePlateUrl === undefined;
-            if (updated && isOnlyPlateStatusUpdate) {
+            if (updated && isOnlyPlateOrOfferUpdate) {
                 await booking.save();
-                return res.status(200).json({ message: "Plate verification status updated successfully by Client!", booking });
+                return res.status(200).json({ message: "Booking updated successfully by Client!", booking });
             }
         }
 

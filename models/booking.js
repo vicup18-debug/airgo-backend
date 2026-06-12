@@ -48,6 +48,14 @@ const bookingSchema = new mongoose.Schema({
     referredBy: { type: String },
     affiliateCredited: { type: Boolean, default: false },
     createdBy: { type: String, default: 'client' },
+    isOffer: { type: Boolean, default: false },
+    offerStatus: {
+        type: String,
+        enum: ['Pending Partner', 'Pending Client', 'Accepted', 'Rejected', 'None'],
+        default: 'None'
+    },
+    offeredPrice: { type: String },
+    counterPrice: { type: String },
 
     createdAt: { type: Date, default: Date.now }
 });
