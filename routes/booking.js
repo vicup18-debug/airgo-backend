@@ -993,6 +993,135 @@ router.put('/:id/status', async (req, res) => {
     }
 });
 
+// 🟢 4b. PUT: Start Trip (Driver notifies client and Airgo that trip has started)
+router.put('/:id/start-trip', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Only the assigned driver (partnerId) or admin can start the trip
+        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isPartner && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver can start this trip." });
+        }
+
+        // Can only start trip if paid, confirmed, approved for disbursement, or pending escrow (for flex/testing)
+        const allowedStatuses = ['Paid', 'Approved for Disbursement', 'Confirmed', 'Pending Escrow'];
+        if (!allowedStatuses.includes(booking.status)) {
+            return res.status(400).json({ message: `Cannot start trip. Booking is currently '${booking.status}'.` });
+        }
+
+        const oldStatus = booking.status;
+        booking.status = 'Trip Started';
+        await booking.save();
+
+        // Send Email Notifications
+        const clientEmail = booking.clientEmail || 'client@airgo.ng';
+        const adminEmail = process.env.EMAIL_USER || 'vicup18@gmail.com';
+
+        const subject = `Your Airgo Trip Has Started!`;
+        const text = `Hello ${booking.clientName || 'Guest'},\n\nThis is to notify you that your driver has started the trip for your booking: ${booking.itemName} (${booking._id.toString().substring(0, 8)}).\n\nEnjoy your ride!\n\nBest regards,\nAirgo Concierge`;
+
+        const adminSubject = `[TRIP STARTED] Booking ${booking._id.toString().substring(0, 8)} - ${booking.itemName}`;
+        const adminText = `Hello Airgo Admin,\n\nDriver ${authUser.name} (${authUser.email}) has started the trip for Booking Ref: ${booking._id}.\n\nClient Name: ${booking.clientName}\nClient Phone: ${booking.clientPhone}\nItem: ${booking.itemName}\nPrice: ₦${booking.totalPrice}\n\nThis trip is now active.`;
+
+        // Send to Client
+        if (clientEmail && clientEmail.toLowerCase().trim() !== 'client@airgo.ng') {
+            const clientMailOptions = {
+                from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                to: clientEmail,
+                subject,
+                text
+            };
+            if (process.env.RESEND_API_KEY) {
+                try {
+                    const axios = require('axios');
+                    await axios.post('https://api.resend.com/emails', {
+                        from: process.env.RESEND_FROM_EMAIL || clientMailOptions.from,
+                        to: clientMailOptions.to,
+                        subject: clientMailOptions.subject,
+                        text: clientMailOptions.text
+                    }, {
+                        headers: {
+                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                            'Content-Type': 'application/json'
+                        }
+                    });
+                } catch (err) {
+                    console.error("Failed to send client start-trip email via Resend:", err.message);
+                }
+            } else {
+                try {
+                    await transporter.sendMail(clientMailOptions);
+                } catch (err) {
+                    console.error("Failed to send client start-trip email via SMTP:", err.message);
+                }
+            }
+        }
+
+        // Send to Admin (Airgo)
+        const adminMailOptions = {
+            from: '"Airgo Concierge" <no-reply@airgo.ng>',
+            to: adminEmail,
+            subject: adminSubject,
+            text: adminText
+        };
+        if (process.env.RESEND_API_KEY) {
+            try {
+                const axios = require('axios');
+                await axios.post('https://api.resend.com/emails', {
+                    from: process.env.RESEND_FROM_EMAIL || adminMailOptions.from,
+                    to: adminMailOptions.to,
+                    subject: adminMailOptions.subject,
+                    text: adminMailOptions.text
+                }, {
+                    headers: {
+                        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+            } catch (err) {
+                console.error("Failed to send admin start-trip email via Resend:", err.message);
+            }
+        } else {
+            try {
+                await transporter.sendMail(adminMailOptions);
+            } catch (err) {
+                console.error("Failed to send admin start-trip email via SMTP:", err.message);
+            }
+        }
+
+        // Audit Log
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'START_TRIP',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: 'Trip Started' }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for trip start:", err.message);
+        }
+
+        res.status(200).json({ message: "Trip started successfully!", booking });
+    } catch (error) {
+        console.error("Error starting trip:", error);
+        res.status(500).json({ message: "Server error starting trip" });
+    }
+});
+
 // 🟢 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {

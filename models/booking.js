@@ -32,7 +32,7 @@ const bookingSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['Pending Escrow', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Cancelled', 'Archived'],
+        enum: ['Pending Escrow', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Cancelled', 'Archived', 'Trip Started'],
         default: 'Pending Escrow'
     },
     vehicleNumber: { type: String },
