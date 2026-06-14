@@ -6,10 +6,10 @@ const Room = require('../models/room');
 router.get('/', async (req, res) => {
     try {
         const User = require('../models/user');
-        const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
-        const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
+        const inactivePartners = await User.find({ role: 'partner', $or: [{ isDeleted: true }, { isActive: false }] }, '_id');
+        const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
-        const rooms = await Room.find({ partnerId: { $nin: deletedPartnerIds } }).lean();
+        const rooms = await Room.find({ partnerId: { $nin: inactivePartnerIds } }).lean();
         
         // Lookup partner accounts to map partnerType
         const partnerIds = [...new Set(rooms.map(r => r.partnerId))];

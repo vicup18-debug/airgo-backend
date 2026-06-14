@@ -41,38 +41,23 @@ carSchema.pre('save', async function() {
             // Ignore error
         }
     }
-
-    if (isShuttle) {
-        this.commissionPercentage = 10;
-        this.markupPercentage = undefined;
-        
-        const inputPrice = this.retailPrice !== undefined && this.retailPrice !== null ? this.retailPrice : (this.price !== undefined && this.price !== null ? this.price : 0);
-        if (inputPrice > 0) {
-            this.retailPrice = inputPrice;
-            this.price = inputPrice;
-            if (this.netPrice === undefined || this.netPrice === null) {
-                this.netPrice = Math.round(inputPrice * 0.90);
-            }
-        } else if (this.netPrice !== undefined && this.netPrice !== null) {
-            this.retailPrice = Math.round(this.netPrice / 0.90);
-            this.price = this.retailPrice;
-        }
-    } else {
-        this.markupPercentage = 15;
-        this.commissionPercentage = undefined;
+    if (!isShuttle) {
         this.vehicleCategory = 'car';
+    }
 
-        if (this.netPrice !== undefined && this.netPrice !== null) {
-            this.retailPrice = Math.round(this.netPrice * 1.15);
-            this.price = this.retailPrice;
-        } else {
-            const inputPrice = this.retailPrice !== undefined && this.retailPrice !== null ? this.retailPrice : (this.price !== undefined && this.price !== null ? this.price : 0);
-            if (inputPrice > 0) {
-                this.retailPrice = inputPrice;
-                this.price = inputPrice;
-                this.netPrice = Math.round(inputPrice / 1.15);
-            }
+    this.commissionPercentage = 11;
+    this.markupPercentage = undefined;
+
+    const inputPrice = this.retailPrice !== undefined && this.retailPrice !== null ? this.retailPrice : (this.price !== undefined && this.price !== null ? this.price : 0);
+    if (inputPrice > 0) {
+        this.retailPrice = inputPrice;
+        this.price = inputPrice;
+        if (this.netPrice === undefined || this.netPrice === null) {
+            this.netPrice = Math.round(inputPrice * 0.89);
         }
+    } else if (this.netPrice !== undefined && this.netPrice !== null) {
+        this.retailPrice = Math.round(this.netPrice / 0.89);
+        this.price = this.retailPrice;
     }
 });
 

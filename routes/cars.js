@@ -26,15 +26,15 @@ async function getAuthUser(req) {
 // GET all available cars (Securely redacts netPrice for non-admin/non-partner users)
 router.get('/', async (req, res) => {
     try {
-        const deletedPartners = await User.find({ role: 'partner', isDeleted: true }, '_id');
-        const deletedPartnerIds = deletedPartners.map(p => p._id.toString());
+        const inactivePartners = await User.find({ role: 'partner', $or: [{ isDeleted: true }, { isActive: false }] }, '_id');
+        const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
         const user = await getAuthUser(req);
         const isAdminOrPartner = user && (user.role === 'admin' || user.role === 'partner');
 
         let query = { 
             available: true,
-            partnerId: { $nin: deletedPartnerIds }
+            partnerId: { $nin: inactivePartnerIds }
         };
 
         let cars;
@@ -59,22 +59,23 @@ router.post('/', async (req, res) => {
             isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
         }
 
+        carData.commissionPercentage = 11;
+        carData.markupPercentage = undefined;
         if (isShuttle) {
             carData.vehicleCategory = 'shuttle';
-            carData.commissionPercentage = 10;
-            carData.markupPercentage = undefined;
-            const retail = carData.retailPrice !== undefined ? Number(carData.retailPrice) : (carData.netPrice !== undefined ? Number(carData.netPrice) : 0);
-            carData.retailPrice = retail;
-            carData.price = retail;
-            carData.netPrice = Math.round(retail * 0.90);
         } else {
             carData.vehicleCategory = 'car';
-            carData.markupPercentage = 15;
-            carData.commissionPercentage = undefined;
-            const net = carData.netPrice !== undefined ? Number(carData.netPrice) : (carData.retailPrice !== undefined ? Math.round(Number(carData.retailPrice) / 1.15) : 0);
+        }
+        const retail = carData.retailPrice !== undefined ? Number(carData.retailPrice) : 0;
+        const net = carData.netPrice !== undefined ? Number(carData.netPrice) : 0;
+        if (carData.netPrice !== undefined && (carData.retailPrice === undefined || carData.retailPrice === 0)) {
             carData.netPrice = net;
-            carData.retailPrice = Math.round(net * 1.15);
+            carData.retailPrice = Math.round(net / 0.89);
             carData.price = carData.retailPrice;
+        } else {
+            carData.retailPrice = retail;
+            carData.price = retail;
+            carData.netPrice = Math.round(retail * 0.89);
         }
 
         const newCar = new Car(carData);
@@ -111,22 +112,23 @@ router.put('/:id', async (req, res) => {
                 isShuttle = partner && (partner.partnerType === 'shuttle' || partner.partnerType === 'airport-shuttle');
             }
 
+            updates.commissionPercentage = 11;
+            updates.markupPercentage = undefined;
             if (isShuttle) {
                 updates.vehicleCategory = 'shuttle';
-                updates.commissionPercentage = 10;
-                updates.markupPercentage = undefined;
-                const retail = req.body.retailPrice !== undefined ? Number(req.body.retailPrice) : (req.body.netPrice !== undefined ? Number(req.body.netPrice) : 0);
-                updates.retailPrice = retail;
-                updates.price = retail;
-                updates.netPrice = Math.round(retail * 0.90);
             } else {
                 updates.vehicleCategory = 'car';
-                updates.markupPercentage = 15;
-                updates.commissionPercentage = undefined;
-                const net = req.body.netPrice !== undefined ? Number(req.body.netPrice) : (req.body.retailPrice !== undefined ? Math.round(Number(req.body.retailPrice) / 1.15) : 0);
+            }
+            const retail = req.body.retailPrice !== undefined ? Number(req.body.retailPrice) : 0;
+            const net = req.body.netPrice !== undefined ? Number(req.body.netPrice) : 0;
+            if (req.body.netPrice !== undefined && (req.body.retailPrice === undefined || req.body.retailPrice === 0)) {
                 updates.netPrice = net;
-                updates.retailPrice = Math.round(net * 1.15);
+                updates.retailPrice = Math.round(net / 0.89);
                 updates.price = updates.retailPrice;
+            } else {
+                updates.retailPrice = retail;
+                updates.price = retail;
+                updates.netPrice = Math.round(retail * 0.89);
             }
         }
 

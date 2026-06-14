@@ -149,6 +149,13 @@ io.on('connection', (socket) => {
         console.log(`✉️ Chat message broadcast in room ${message.bookingId}`);
     });
 
+    // VoIP signaling forwarder
+    socket.on('voip_signal', (data) => {
+        if (data && data.bookingId) {
+            socket.to(data.bookingId).emit('voip_signal', data);
+        }
+    });
+
     socket.on('disconnect', () => {
         console.log('User disconnected from WebSocket');
     });
