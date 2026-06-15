@@ -235,7 +235,7 @@ const sendInvoiceToClient = async (booking) => {
                 from: '"Airgo Concierge" <no-reply@airgo.ng>',
                 to: targetEmail,
                 subject: `Airgo Booking Confirmed: ${booking.itemName}`,
-                text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nThank you for choosing Airgo.`,
+                text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nBooking Reference: ${booking._id.toString().substring(0, 12).toUpperCase()}\n\nThank you for choosing Airgo.`,
                 attachments: [{ filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
             };
 
@@ -351,7 +351,7 @@ function generatePremiumPDF(booking, doc) {
     
     // Official Invoice Details (Right-aligned in header)
     doc.fillColor('#FFB81C').fontSize(16).font('Helvetica-Bold').text('VAT INVOICE', doc.page.width - 200, 32, { align: 'right', width: 150 });
-    doc.fillColor('#E2E8F0').fontSize(10).font('Helvetica').text(`Ref: ${_id.toString().substring(0,18).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
+    doc.fillColor('#E2E8F0').fontSize(10).font('Helvetica').text(`Booking Ref: ${_id.toString().substring(0,12).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
     doc.text(`Issued: ${new Date(booking.createdAt || Date.now()).toLocaleDateString()}`, doc.page.width - 200, 66, { align: 'right', width: 150 });
 
     let y = 130;
@@ -370,8 +370,9 @@ function generatePremiumPDF(booking, doc) {
     y += 14;
     doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, y);
     doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, y);
+    y += 14;
+    doc.text(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, 50, y);
     if (itemType === 'car' && booking.vehicleNumber) {
-        y += 14;
         doc.text(`Vehicle Plate No: ${booking.vehicleNumber}`, 300, y);
     }
 
