@@ -974,7 +974,7 @@ router.put('/:id/status', async (req, res) => {
     }
 });
 
-// 🟢 4b. PUT: Start Trip (Driver notifies client and Airgo that trip has started)
+// 🟢 4b. PUT: Start Trip (Driver requests to start the trip)
 router.put('/:id/start-trip', async (req, res) => {
     try {
         const authUser = await getAuthUser(req);
@@ -1001,18 +1001,18 @@ router.put('/:id/start-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        booking.status = 'Trip Started';
+        booking.status = 'Trip Start Pending';
         await booking.save();
 
         // Send Email Notifications
         const clientEmail = booking.clientEmail || 'client@airgo.ng';
         const adminEmail = process.env.EMAIL_USER || 'vicup18@gmail.com';
 
-        const subject = `Your Airgo Trip Has Started!`;
-        const text = `Hello ${booking.clientName || 'Guest'},\n\nThis is to notify you that your driver has started the trip for your booking: ${booking.itemName} (${booking._id.toString().substring(0, 8)}).\n\nEnjoy your ride!\n\nBest regards,\nAirgo Concierge`;
+        const subject = `Airgo Trip Start Requested`;
+        const text = `Hello ${booking.clientName || 'Guest'},\n\nThis is to notify you that your driver has requested to start the trip for your booking: ${booking.itemName} (${booking._id.toString().substring(0, 8)}).\n\nPlease log in to your dashboard to confirm the trip start.\n\nBest regards,\nAirgo Concierge`;
 
-        const adminSubject = `[TRIP STARTED] Booking ${booking._id.toString().substring(0, 8)} - ${booking.itemName}`;
-        const adminText = `Hello Airgo Admin,\n\nDriver ${authUser.name} (${authUser.email}) has started the trip for Booking Ref: ${booking._id}.\n\nClient Name: ${booking.clientName}\nClient Phone: ${booking.clientPhone}\nItem: ${booking.itemName}\nPrice: ₦${booking.totalPrice}\n\nThis trip is now active.`;
+        const adminSubject = `[TRIP START REQUESTED] Booking ${booking._id.toString().substring(0, 8)} - ${booking.itemName}`;
+        const adminText = `Hello Airgo Admin,\n\nDriver ${authUser.name} (${authUser.email}) has requested to start the trip for Booking Ref: ${booking._id}.\n\nClient Name: ${booking.clientName}\nClient Phone: ${booking.clientPhone}\nItem: ${booking.itemName}\nPrice: ₦${booking.totalPrice}\n\nAwaiting client confirmation.`;
 
         // Send to Client
         if (clientEmail && clientEmail.toLowerCase().trim() !== 'client@airgo.ng') {
@@ -1087,19 +1087,172 @@ router.put('/:id/start-trip', async (req, res) => {
                 actorEmail: authUser.email,
                 actorName: authUser.name,
                 actorRole: authUser.role,
-                action: 'START_TRIP',
+                action: 'START_TRIP_REQUEST',
                 bookingId: booking._id.toString(),
-                details: { oldStatus, newStatus: 'Trip Started' }
+                details: { oldStatus, newStatus: 'Trip Start Pending' }
             });
             await logEntry.save();
         } catch (err) {
             console.error("Failed to write audit log for trip start:", err.message);
         }
 
-        res.status(200).json({ message: "Trip started successfully!", booking });
+        res.status(200).json({ message: "Trip start requested successfully!", booking });
     } catch (error) {
         console.error("Error starting trip:", error);
         res.status(500).json({ message: "Server error starting trip" });
+    }
+});
+
+// 🟢 4c. PUT: Confirm Start Trip (Client confirms that driver has started the trip)
+router.put('/:id/confirm-start-trip', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Only the assigned client (userId) or admin can confirm the start
+        const isClient = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client can confirm this trip start." });
+        }
+
+        if (booking.status !== 'Trip Start Pending') {
+            return res.status(400).json({ message: `Cannot confirm trip start. Booking is currently '${booking.status}'.` });
+        }
+
+        const oldStatus = booking.status;
+        booking.status = 'Trip Started';
+        await booking.save();
+
+        // Audit Log
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'CONFIRM_START_TRIP',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: 'Trip Started' }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for confirm trip start:", err.message);
+        }
+
+        res.status(200).json({ message: "Trip start confirmed successfully!", booking });
+    } catch (error) {
+        console.error("Error confirming trip start:", error);
+        res.status(500).json({ message: "Server error confirming trip start" });
+    }
+});
+
+// 🟢 4d. PUT: End Trip (Client requests to end the trip)
+router.put('/:id/end-trip', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Only the assigned client (userId) or admin can end the trip
+        const isClient = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client can request to end this trip." });
+        }
+
+        if (booking.status !== 'Trip Started') {
+            return res.status(400).json({ message: `Cannot end trip. Booking is currently '${booking.status}'.` });
+        }
+
+        const oldStatus = booking.status;
+        booking.status = 'Trip End Pending';
+        await booking.save();
+
+        // Audit Log
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'END_TRIP_REQUEST',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: 'Trip End Pending' }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for end trip request:", err.message);
+        }
+
+        res.status(200).json({ message: "Trip end request submitted successfully!", booking });
+    } catch (error) {
+        console.error("Error requesting trip end:", error);
+        res.status(500).json({ message: "Server error requesting trip end" });
+    }
+});
+
+// 🟢 4e. PUT: Confirm End Trip (Driver/Partner confirms that trip has ended)
+router.put('/:id/confirm-end-trip', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Only the assigned driver (partnerId) or admin can confirm the end
+        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isPartner && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver can confirm this trip end." });
+        }
+
+        if (booking.status !== 'Trip End Pending') {
+            return res.status(400).json({ message: `Cannot confirm trip end. Booking is currently '${booking.status}'.` });
+        }
+
+        const oldStatus = booking.status;
+        booking.status = 'Completed';
+        await booking.save();
+
+        // Audit Log
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'CONFIRM_END_TRIP',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: 'Completed' }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for confirm trip end:", err.message);
+        }
+
+        res.status(200).json({ message: "Trip end confirmed and booking completed!", booking });
+    } catch (error) {
+        console.error("Error confirming trip end:", error);
+        res.status(500).json({ message: "Server error confirming trip end" });
     }
 });
 
