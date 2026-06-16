@@ -739,13 +739,9 @@ router.post('/', async (req, res) => {
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
             
             // Premium car pricing system calculation
-            const selectedRentalType = rentalType || 'Chauffeur Driven';
-            const selectedFuelPlan = fuelPlan || 'Self Fueling';
             const selectedTravelScope = travelScope || 'Intra-City';
             
             let dailyExtra = 0;
-            if (selectedRentalType === 'Chauffeur Driven') dailyExtra += 15000;
-            if (selectedFuelPlan === 'Fuel Inclusive') dailyExtra += 25000;
             if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
             
             computedPrice = (discountedRate + dailyExtra) * activeDays;
@@ -1712,13 +1708,9 @@ router.put('/:id', async (req, res) => {
                     const discount = selectedCar.discountPercentage || 0;
                     const discountedRate = Math.round(baseRetail * (1 - discount / 100));
 
-                    const selectedRentalType = booking.rentalType || 'Chauffeur Driven';
-                    const selectedFuelPlan = booking.fuelPlan || 'Self Fueling';
                     const selectedTravelScope = booking.travelScope || 'Intra-City';
 
                     let dailyExtra = 0;
-                    if (selectedRentalType === 'Chauffeur Driven') dailyExtra += 15000;
-                    if (selectedFuelPlan === 'Fuel Inclusive') dailyExtra += 25000;
                     if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
 
                     finalPriceString = String(Math.round((discountedRate + dailyExtra) * activeDays));
