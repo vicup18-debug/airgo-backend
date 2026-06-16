@@ -23,6 +23,12 @@ const userSchema = new mongoose.Schema({
     cacCertificateUrl: String, // For Hotels
     driversLicenseUrl: String, // For Car Rentals
 
+    // 🟢 DISBURSEMENT BANK DETAILS
+    bankName: { type: String },
+    accountNumber: { type: String },
+    accountName: { type: String },
+    bankCode: { type: String },
+
     partnerType: {
         type: String,
         enum: ['hotel', 'car', 'apartment', 'none', 'shuttle', 'airport-shuttle'],

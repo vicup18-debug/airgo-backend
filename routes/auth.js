@@ -104,7 +104,8 @@ router.post('/register', async (req, res) => {
             name, email, password, phone, role,
             businessName, partnerType, businessAddress,
             idNumber, idDocumentUrl,
-            cacNumber, cacCertificateUrl, driversLicenseUrl
+            cacNumber, cacCertificateUrl, driversLicenseUrl,
+            bankName, accountNumber, accountName, bankCode
         } = req.body;
 
         if (!email) {
@@ -164,7 +165,11 @@ router.post('/register', async (req, res) => {
             driversLicenseUrl: driversLicenseUrl || '',
             role: role || 'client',
             verificationToken: verificationToken,
-            verificationTokenExpires: Date.now() + 24 * 3600000 // 24 hours
+            verificationTokenExpires: Date.now() + 24 * 3600000, // 24 hours
+            bankName: bankName || '',
+            accountNumber: accountNumber || '',
+            accountName: accountName || '',
+            bankCode: bankCode || ''
         });
         await user.save();
 
@@ -570,7 +575,7 @@ router.post('/support', async (req, res) => {
 // 🟢 UPDATE USER PROFILE DETAILS (Task 10)
 router.put('/profile/:id', async (req, res) => {
     try {
-        const { name, email, phoneNumber, businessName, businessAddress, cacNumber } = req.body;
+        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode } = req.body;
         const user = await User.findById(req.params.id);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
@@ -606,6 +611,10 @@ router.put('/profile/:id', async (req, res) => {
         if (businessName !== undefined) user.businessName = businessName;
         if (businessAddress !== undefined) user.businessAddress = businessAddress;
         if (cacNumber !== undefined) user.cacNumber = cacNumber;
+        if (bankName !== undefined) user.bankName = bankName;
+        if (accountNumber !== undefined) user.accountNumber = accountNumber;
+        if (accountName !== undefined) user.accountName = accountName;
+        if (bankCode !== undefined) user.bankCode = bankCode;
 
         await user.save();
 
@@ -616,6 +625,40 @@ router.put('/profile/:id', async (req, res) => {
         res.status(200).json({ message: "Profile updated successfully!", user: updatedUser });
     } catch (error) {
         res.status(500).json({ message: "Server error updating profile", error: error.message });
+    }
+});
+
+// 🟢 RESOLVE BANK ACCOUNT VIA PAYSTACK
+router.post('/resolve-bank-account', async (req, res) => {
+    try {
+        const { accountNumber, bankCode } = req.body;
+        if (!accountNumber || !bankCode) {
+            return res.status(400).json({ success: false, message: "Account number and bank code are required." });
+        }
+
+        const axios = require('axios');
+        const paystackSecret = process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60';
+
+        const response = await axios.get(`https://api.paystack.co/bank/resolve?account_number=${accountNumber.trim()}&bank_code=${bankCode.trim()}`, {
+            headers: {
+                Authorization: `Bearer ${paystackSecret}`
+            }
+        });
+
+        if (response.data && response.data.status) {
+            return res.status(200).json({
+                success: true,
+                accountName: response.data.data.account_name,
+                accountNumber: response.data.data.account_number,
+                bankId: response.data.data.bank_id
+            });
+        } else {
+            return res.status(400).json({ success: false, message: response.data.message || "Failed to resolve account." });
+        }
+    } catch (error) {
+        console.error("Error resolving bank account via Paystack:", error.response?.data || error.message);
+        const errMsg = error.response?.data?.message || "Invalid account details or bank resolution failed.";
+        res.status(400).json({ success: false, message: errMsg });
     }
 });
 

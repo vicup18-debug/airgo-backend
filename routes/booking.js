@@ -320,6 +320,46 @@ const notifyPartnerOfBooking = async (booking) => {
     }
 };
 
+// Helper to securely verify transaction with Paystack API
+const verifyPaystackPayment = async (reference, expectedAmountString, expectedBookingId) => {
+    try {
+        const axios = require('axios');
+        const paystackSecret = process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60';
+
+        const response = await axios.get(`https://api.paystack.co/transaction/verify/${reference.trim()}`, {
+            headers: {
+                Authorization: `Bearer ${paystackSecret}`
+            }
+        });
+
+        if (!response.data || !response.data.status) {
+            throw new Error(response.data?.message || "Verification failed");
+        }
+
+        const data = response.data.data;
+        if (data.status !== 'success') {
+            throw new Error(`Transaction status is ${data.status}`);
+        }
+
+        // Validate amount (Paystack works in kobo, so convert booking total price to kobo)
+        const expectedAmountKobo = Math.round(parseFloat(expectedAmountString.replace(/[^0-9.-]+/g,"")) * 100);
+        if (data.amount !== expectedAmountKobo) {
+            throw new Error(`Transaction amount mismatch. Expected ${expectedAmountKobo} kobo, got ${data.amount} kobo.`);
+        }
+
+        // Verify reference is not already used on another booking
+        const duplicate = await Booking.findOne({ paymentReference: reference, _id: { $ne: expectedBookingId } });
+        if (duplicate) {
+            throw new Error("This payment reference has already been used for another booking.");
+        }
+
+        return true;
+    } catch (error) {
+        console.error("Paystack transaction verification failed:", error.response?.data || error.message);
+        throw new Error(error.response?.data?.message || error.message || "Payment verification failed.");
+    }
+};
+
 // 🟢 CONFIRM PAYMENT AND TRIGGER WORKFLOWS
 const confirmBookingPayment = async (bookingId, reference) => {
     const booking = await Booking.findById(bookingId);
@@ -970,6 +1010,16 @@ router.put('/:id/status', async (req, res) => {
 
         const oldStatus = booking.status;
         if (status === 'Paid') {
+            if (!paymentReference) {
+                return res.status(400).json({ message: "Payment reference is required to verify payment." });
+            }
+
+            try {
+                await verifyPaystackPayment(paymentReference, booking.totalPrice, booking._id.toString());
+            } catch (verifyErr) {
+                return res.status(400).json({ message: verifyErr.message || "Payment verification failed." });
+            }
+
             const updatedBooking = await confirmBookingPayment(req.params.id, paymentReference);
             if (!updatedBooking) return res.status(404).json({ message: "Booking not found" });
 
