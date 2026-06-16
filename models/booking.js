@@ -57,6 +57,20 @@ const bookingSchema = new mongoose.Schema({
     offeredPrice: { type: String },
     counterPrice: { type: String },
 
+    // 🟢 COUPON & BIDDING SYSTEM
+    couponCode: { type: String },
+    discountApplied: { type: Number, default: 0 },
+    originalPrice: { type: String },
+    driverOffers: [{
+        driverId: { type: String, required: true },
+        driverName: { type: String, required: true },
+        driverEmail: { type: String },
+        driverPhone: { type: String },
+        fare: { type: Number, required: true },
+        vehicleDetails: { type: String },
+        createdAt: { type: Date, default: Date.now }
+    }],
+
     createdAt: { type: Date, default: Date.now }
 });
 

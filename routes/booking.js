@@ -114,8 +114,14 @@ const notifyDriversOfRequest = async (booking) => {
     try {
         if (booking.itemType !== 'car') return;
 
-        // Find all drivers in the system
-        const drivers = await User.find({ role: 'driver', isActive: true });
+        // Find all drivers and car partners in the system
+        const drivers = await User.find({
+            $or: [
+                { role: 'driver' },
+                { role: 'partner', partnerType: { $in: ['car', 'shuttle', 'airport-shuttle'] } }
+            ],
+            isActive: true
+        });
         console.log(`📣 Dispatched request for car booking ${booking._id} to ${drivers.length} registered drivers.`);
 
         // Log the driver notification event in AuditLog
@@ -489,6 +495,32 @@ router.get('/', async (req, res) => {
     }
 });
 
+// 🟢 1b. GET: Retrieve Available Ride Requests (for partners/drivers)
+router.get('/available-requests', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (user.role !== 'partner' && user.role !== 'driver' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Access restricted to drivers/partners." });
+        }
+
+        // Available requests are: itemType === 'car', status === 'Pending Escrow', partnerId === 'airgo_direct'
+        const bookings = await Booking.find({
+            itemType: 'car',
+            status: 'Pending Escrow',
+            partnerId: 'airgo_direct'
+        }).sort({ createdAt: -1 });
+
+        res.status(200).json(bookings);
+    } catch (error) {
+        console.error("Error fetching available requests:", error);
+        res.status(500).json({ message: "Error fetching available requests" });
+    }
+});
+
 // 🟢 2. GET BOOKINGS FOR SPECIFIC CLIENT/PARTNER
 router.get('/user/:userId', async (req, res) => {
     try {
@@ -532,7 +564,8 @@ router.post('/', async (req, res) => {
             checkIn, checkOut, guests, totalPrice, status,
             clientName, clientEmail, clientPhone, deliveryAddress,
             referredBy, rentalType, fuelPlan, travelScope,
-            isOffer, offerStatus, offeredPrice, counterPrice
+            isOffer, offerStatus, offeredPrice, counterPrice,
+            couponCode
         } = req.body;
 
         // 🟢 RESOLVE CLIENT & DETAILS FROM DATABASE
@@ -759,6 +792,24 @@ router.post('/', async (req, res) => {
         } else {
             gross = computedPrice > 0 ? computedPrice : (parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0);
         }
+        let discountApplied = 0;
+        let originalPrice = '';
+        if (couponCode && gross > 0) {
+            const Coupon = require('../models/coupon');
+            const coupon = await Coupon.findOne({ code: couponCode.trim().toUpperCase(), isActive: true });
+            if (coupon) {
+                if (!coupon.expiresAt || new Date() <= new Date(coupon.expiresAt)) {
+                    originalPrice = gross.toLocaleString();
+                    if (coupon.discountType === 'percentage') {
+                        discountApplied = Math.round(gross * (coupon.discountValue / 100));
+                    } else if (coupon.discountType === 'flat') {
+                        discountApplied = Math.min(gross, coupon.discountValue);
+                    }
+                    gross = Math.max(0, gross - discountApplied);
+                }
+            }
+        }
+
         let commissionAmount = 0;
         let netPayout = 0;
 
@@ -793,7 +844,10 @@ router.post('/', async (req, res) => {
             isOffer: isOffer || false,
             offerStatus: offerStatus || 'None',
             offeredPrice: offeredPrice || '',
-            counterPrice: counterPrice || ''
+            counterPrice: counterPrice || '',
+            couponCode,
+            discountApplied,
+            originalPrice
         });
 
         const savedBooking = await newBooking.save();
@@ -1253,6 +1307,151 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
     } catch (error) {
         console.error("Error confirming trip end:", error);
         res.status(500).json({ message: "Server error confirming trip end" });
+    }
+});
+
+// 🟢 4f. POST: Submit a Driver Fare Offer for a Ride Request
+router.post('/:id/driver-offers', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers or partners can submit fare offers." });
+        }
+
+        const { fare, vehicleDetails } = req.body;
+        if (!fare) {
+            return res.status(400).json({ message: "Fare is required." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        if (booking.itemType !== 'car') {
+            return res.status(400).json({ message: "Offers can only be submitted for car/ride bookings." });
+        }
+
+        const driverId = authUser._id.toString();
+        booking.driverOffers = booking.driverOffers.filter(o => o.driverId !== driverId);
+        booking.driverOffers.push({
+            driverId,
+            driverName: authUser.name,
+            driverEmail: authUser.email,
+            driverPhone: authUser.phoneNumber || authUser.phone || '',
+            fare: Number(fare),
+            vehicleDetails: vehicleDetails || ''
+        });
+
+        await booking.save();
+
+        const clientEmail = booking.clientEmail;
+        if (clientEmail && clientEmail.toLowerCase().trim() !== 'client@airgo.ng') {
+            const mailOptions = {
+                from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                to: clientEmail,
+                subject: `🚗 New Fare Bid for your Ride Request`,
+                text: `Hello ${booking.clientName || 'Guest'},\n\nA driver has submitted a fare bid of ₦${Number(fare).toLocaleString()} for your booking: ${booking.itemName}.\n\nPlease log in to your dashboard to review and select or negotiate this fare.\n\nBest regards,\nAirgo Team`,
+                html: `<h3>Hello ${booking.clientName || 'Guest'},</h3><p>A driver has submitted a fare bid of <strong>₦${Number(fare).toLocaleString()}</strong> for your booking: <strong>${booking.itemName}</strong>.</p><p>Please <a href="https://airgo.ng/dashboard">log in to your dashboard</a> to review and select or negotiate this fare.</p><p>Best regards,<br>Airgo Team</p>`
+            };
+
+            if (process.env.RESEND_API_KEY) {
+                const axios = require('axios');
+                try {
+                    await axios.post('https://api.resend.com/emails', {
+                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                        to: mailOptions.to,
+                        subject: mailOptions.subject,
+                        html: mailOptions.html,
+                        text: mailOptions.text
+                    }, {
+                        headers: {
+                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                            'Content-Type': 'application/json'
+                        }
+                    });
+                } catch (emailErr) {
+                    console.error("Failed to send driver-offer email via Resend:", emailErr.message);
+                }
+            } else {
+                try {
+                    await transporter.sendMail(mailOptions);
+                } catch (emailErr) {
+                    console.error("Failed to send driver-offer email via SMTP:", emailErr.message);
+                }
+            }
+        }
+
+        res.status(200).json({ message: "Fare offer submitted successfully!", booking });
+    } catch (error) {
+        console.error("Error submitting driver offer:", error);
+        res.status(500).json({ message: "Server error submitting driver offer" });
+    }
+});
+
+// 🟢 4g. PUT: Select a Driver and Accept/Counter their Bid
+router.put('/:id/select-driver', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        const isClient = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the booking client can select the driver." });
+        }
+
+        const { driverId, counterFare } = req.body;
+        if (!driverId) {
+            return res.status(400).json({ message: "Driver ID is required." });
+        }
+
+        const selectedOffer = booking.driverOffers.find(o => o.driverId === driverId);
+        if (!selectedOffer) {
+            return res.status(404).json({ message: "Selected driver offer not found on this booking." });
+        }
+
+        booking.partnerId = driverId;
+
+        if (counterFare) {
+            booking.isOffer = true;
+            booking.offerStatus = 'Pending Partner';
+            booking.offeredPrice = Number(counterFare).toLocaleString();
+            booking.totalPrice = Number(counterFare).toLocaleString();
+        } else {
+            booking.isOffer = false;
+            booking.offerStatus = 'None';
+            booking.totalPrice = selectedOffer.fare.toLocaleString();
+        }
+
+        const gross = parseFloat(booking.totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
+        let commissionAmount = 0;
+        let netPayout = 0;
+        if (gross > 0) {
+            commissionAmount = Math.round(gross * 0.11);
+            netPayout = gross - commissionAmount;
+        }
+        booking.commissionAmount = commissionAmount;
+        booking.netPayout = netPayout;
+
+        booking.driverOffers = [];
+        await booking.save();
+
+        res.status(200).json({ message: "Driver selected successfully!", booking });
+    } catch (error) {
+        console.error("Error selecting driver:", error);
+        res.status(500).json({ message: "Server error selecting driver" });
     }
 });
 

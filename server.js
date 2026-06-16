@@ -70,6 +70,7 @@ app.use('/api/cars', carRoutes);
 app.use('/api/newsletter', require('./routes/newsletter'));
 app.use('/api/affiliates', require('./routes/affiliates'));
 app.use('/api/chats', require('./routes/chats'));
+app.use('/api/coupons', require('./routes/coupons'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
