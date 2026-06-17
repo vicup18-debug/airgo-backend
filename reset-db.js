@@ -133,15 +133,16 @@ async function resetDatabase() {
         // 5. Seed default Car
         console.log('🚘 Seeding default Car...');
         const defaultCar = new Car({
-            name: 'Mercedes-Benz G-Wagon G63',
-            type: 'SUV',
+            name: 'Airport Shuttle Chauffeur',
+            type: 'Luxury Shuttle',
             price: 350000,
-            image: 'https://images.unsplash.com/photo-1520050206274-a1ae446cb3cc?auto=format&fit=crop&w=800&q=80',
-            images: ['https://images.unsplash.com/photo-1520050206274-a1ae446cb3cc?auto=format&fit=crop&w=800&q=80'],
+            image: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=800&q=80',
+            images: ['https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=800&q=80'],
             capacity: '5',
-            features: 'Chauffeur Driven, V8 Biturbo, Leather Interior',
+            features: 'Professional Chauffeur, Airport Transfer, Meet & Greet Service',
             totalAllocated: 2,
             available: true,
+            vehicleCategory: 'shuttle',
             partnerId: carPartnerId.toString()
         });
         await defaultCar.save();
@@ -162,10 +163,10 @@ async function resetDatabase() {
         console.log('   Password: Password123!');
         console.log('   Seeded Hotel: Sheraton Lagos Hotel');
         console.log('--------------------------------------------------');
-        console.log('🚗 CAR PARTNER:');
+        console.log('🚐 SHUTTLE PARTNER:');
         console.log('   Email:    carpartner@airgo.ng');
         console.log('   Password: Password123!');
-        console.log('   Seeded Car: Mercedes-Benz G-Wagon G63');
+        console.log('   Seeded Shuttle: Airport Shuttle Chauffeur');
         console.log('--------------------------------------------------');
         console.log('👤 CLIENT:');
         console.log('   Email:    client@airgo.ng');

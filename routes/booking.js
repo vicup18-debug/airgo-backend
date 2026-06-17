@@ -742,8 +742,11 @@ router.post('/', async (req, res) => {
                 : selectedRoom.pricePerNight || 0;
             const discount = selectedRoom.discountPercentage || 0;
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
+            // Add 11% processing fee payable by client (charged only on the first day for <= 3 days, or on the first two days for > 3 days)
+            const processingFeeDays = activeDays > 3 ? 2 : 1;
+            const processingFee = Math.round(discountedRate * processingFeeDays * 0.11);
             const roomCost = discountedRate * activeDays;
-            computedPrice = Math.round(roomCost * 1.11); // Add 11% processing fee payable by client
+            computedPrice = roomCost + processingFee;
 
             const startStr = checkIn.split('T')[0];
             const endStr = checkOut.split('T')[0];
@@ -863,9 +866,12 @@ router.post('/', async (req, res) => {
 
         if (gross > 0) {
             if (itemType === 'hotel') {
-                const roomCost = Math.round(gross / 1.11);
-                commissionAmount = gross - roomCost;
-                netPayout = roomCost;
+                const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
+                const activeDays = days > 0 ? days : 1;
+                const processingFeeDays = activeDays > 3 ? 2 : 1;
+                const feeRatio = (processingFeeDays * 0.11) / (activeDays + processingFeeDays * 0.11);
+                commissionAmount = Math.round(gross * feeRatio);
+                netPayout = gross - commissionAmount;
             } else if (itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
@@ -1749,7 +1755,10 @@ router.put('/:id', async (req, res) => {
 
                     // Recalculate price
                     const rate = selectedTier.pricePerNight * (1 - (selectedTier.discountPercentage || 0) / 100);
-                    finalPriceString = String(Math.round(rate * activeDays));
+                    const processingFeeDays = activeDays > 3 ? 2 : 1;
+                    const baseRoomCost = rate * activeDays;
+                    const processingFee = rate * processingFeeDays * 0.11;
+                    finalPriceString = String(Math.round(baseRoomCost + processingFee));
                 }
             } else if (booking.itemType === 'car') {
                 const selectedCar = await Car.findById(booking.itemId);
@@ -1832,9 +1841,12 @@ router.put('/:id', async (req, res) => {
 
         if (gross > 0) {
             if (booking.itemType === 'hotel') {
-                const roomCost = Math.round(gross / 1.11);
-                commissionAmount = gross - roomCost;
-                netPayout = roomCost;
+                const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
+                const activeDays = days > 0 ? days : 1;
+                const processingFeeDays = activeDays > 3 ? 2 : 1;
+                const feeRatio = (processingFeeDays * 0.11) / (activeDays + processingFeeDays * 0.11);
+                commissionAmount = Math.round(gross * feeRatio);
+                netPayout = gross - commissionAmount;
             } else if (booking.itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
