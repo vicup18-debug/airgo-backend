@@ -40,6 +40,18 @@ const formatDisplayDate = (dateStr, itemType) => {
         return dateStr;
     }
 };
+const broadcastBookingUpdate = (req, booking) => {
+    try {
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
+        }
+    } catch (err) {
+        console.error("Failed to broadcast websocket event:", err);
+    }
+};
+
 
 const releaseInventory = async (booking) => {
     try {
@@ -891,6 +903,13 @@ router.post('/', async (req, res) => {
         // Trigger asynchronous driver notification for car booking requests
         if (savedBooking.itemType === 'car') {
             notifyDriversOfRequest(savedBooking);
+            
+            // Broadcast real-time websocket event to connected drivers
+            const io = req.app.get('io');
+            if (io) {
+                io.to('drivers_room').emit('new_booking_request', savedBooking);
+                console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
+            }
         }
 
         // Write to AuditLog
@@ -1046,6 +1065,7 @@ router.put('/:id/status', async (req, res) => {
             booking.paymentReference = paymentReference;
         }
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         // Credit affiliate if approved/paid out
         if (['Paid Out', 'Approved for Disbursement'].includes(status)) {
@@ -1103,6 +1123,7 @@ router.put('/:id/start-trip', async (req, res) => {
         const oldStatus = booking.status;
         booking.status = 'Trip Start Pending';
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         // Send Email Notifications
         const clientEmail = booking.clientEmail || 'client@airgo.ng';
@@ -1230,6 +1251,7 @@ router.put('/:id/confirm-start-trip', async (req, res) => {
         const oldStatus = booking.status;
         booking.status = 'Trip Started';
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         // Audit Log
         try {
@@ -1281,6 +1303,7 @@ router.put('/:id/end-trip', async (req, res) => {
         const oldStatus = booking.status;
         booking.status = 'Trip End Pending';
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         // Audit Log
         try {
@@ -1332,6 +1355,7 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
         const oldStatus = booking.status;
         booking.status = 'Completed';
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         // Audit Log
         try {
@@ -1394,6 +1418,16 @@ router.post('/:id/driver-offers', async (req, res) => {
         });
 
         await booking.save();
+
+        // Broadcast real-time websocket event to the client room
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${booking._id}`).emit('new_driver_bid', {
+                bookingId: booking._id.toString(),
+                driverOffers: booking.driverOffers
+            });
+            console.log(`📡 WebSocket: New driver bid broadcast to booking_${booking._id}`);
+        }
 
         const clientEmail = booking.clientEmail;
         if (clientEmail && clientEmail.toLowerCase().trim() !== 'client@airgo.ng') {
@@ -1494,6 +1528,14 @@ router.put('/:id/select-driver', async (req, res) => {
         booking.driverOffers = [];
         await booking.save();
 
+        // Broadcast real-time websocket event
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
+            console.log(`📡 WebSocket: booking_updated and booking_claimed emitted for ${booking._id}`);
+        }
+
         res.status(200).json({ message: "Driver selected successfully!", booking });
     } catch (error) {
         console.error("Error selecting driver:", error);
@@ -1554,6 +1596,7 @@ router.put('/:id', async (req, res) => {
                 return res.status(400).json({ message: "Partners are only permitted to update vehicle plate and offer details." });
             }
             await booking.save();
+            broadcastBookingUpdate(req, booking);
             return res.status(200).json({ message: "Booking updated successfully!", booking });
         }
 
@@ -1593,6 +1636,7 @@ router.put('/:id', async (req, res) => {
                                             checkOut === undefined && vehicleNumber === undefined && vehiclePlateUrl === undefined;
             if (updated && isOnlyPlateOrOfferUpdate) {
                 await booking.save();
+                broadcastBookingUpdate(req, booking);
                 return res.status(200).json({ message: "Booking updated successfully by Client!", booking });
             }
         }
@@ -1607,6 +1651,7 @@ router.put('/:id', async (req, res) => {
                                       deliveryAddress === undefined && guests === undefined && checkIn === undefined && checkOut === undefined;
             if (isOnlyPlateUpdate) {
                 await booking.save();
+                broadcastBookingUpdate(req, booking);
                 return res.status(200).json({ message: "Booking plate details updated successfully by Admin!", booking });
             }
         }
@@ -1799,6 +1844,7 @@ router.put('/:id', async (req, res) => {
         booking.netPayout = netPayout;
 
         await booking.save();
+        broadcastBookingUpdate(req, booking);
 
         try {
             const logEntry = new AuditLog({

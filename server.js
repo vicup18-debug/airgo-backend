@@ -59,6 +59,7 @@ const io = new Server(server, {
         methods: ["GET", "POST"]
     }
 });
+app.set('io', io);
 
 // ==========================================
 // 🛣️ ROUTE MOUNTING
@@ -130,6 +131,23 @@ mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db')
 // WebSocket Interaction Logic
 io.on('connection', (socket) => {
     console.log('⚡ Secure WebSocket Connection:', socket.id);
+
+    // Join a specific booking room for real-time matching updates
+    socket.on('join_booking', ({ bookingId }) => {
+        socket.join(`booking_${bookingId}`);
+        console.log(`👤 Socket ${socket.id} joined matching room: booking_${bookingId}`);
+    });
+
+    socket.on('leave_booking', ({ bookingId }) => {
+        socket.leave(`booking_${bookingId}`);
+        console.log(`👤 Socket ${socket.id} left matching room: booking_${bookingId}`);
+    });
+
+    // Join drivers general channel for real-time alerts
+    socket.on('join_drivers', () => {
+        socket.join('drivers_room');
+        console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
+    });
 
     // Join a specific booking room
     socket.on('join_booking_chat', ({ bookingId }) => {
