@@ -136,7 +136,7 @@ router.post('/register', async (req, res) => {
                 }
             } else if (partnerType === 'car' || partnerType === 'shuttle') {
                 if (!driversLicenseUrl) {
-                    return res.status(400).json({ message: "Car rentals and Airport Shuttles must provide a Driver's License." });
+                    return res.status(400).json({ message: "Car rentals and Taxis must provide a Driver's License." });
                 }
             }
         }

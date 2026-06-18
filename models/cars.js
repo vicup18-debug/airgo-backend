@@ -7,7 +7,7 @@ const carSchema = new mongoose.Schema({
     retailPrice: { type: Number }, // Calculated Public Retail Price
     price: { type: Number, required: true }, // Legacy price field (kept synced with retailPrice)
     markupPercentage: { type: Number, default: 15 }, // Markup percentage for standard executive cars
-    commissionPercentage: { type: Number, default: 10 }, // Commission percentage for airport shuttles
+    commissionPercentage: { type: Number, default: 10 }, // Commission percentage for taxis
     vehicleCategory: { type: String, enum: ['car', 'shuttle'], default: 'car' }, // Distinguishes 'car' from 'shuttle'
     image: { type: String, required: true },
     images: [{ type: String }],

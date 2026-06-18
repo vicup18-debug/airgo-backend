@@ -133,8 +133,8 @@ async function resetDatabase() {
         // 5. Seed default Car
         console.log('🚘 Seeding default Car...');
         const defaultCar = new Car({
-            name: 'Airport Shuttle Chauffeur',
-            type: 'Luxury Shuttle',
+            name: 'Taxi Chauffeur',
+            type: 'Luxury Sedan Taxi',
             price: 350000,
             image: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=800&q=80',
             images: ['https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=800&q=80'],
@@ -163,10 +163,10 @@ async function resetDatabase() {
         console.log('   Password: Password123!');
         console.log('   Seeded Hotel: Sheraton Lagos Hotel');
         console.log('--------------------------------------------------');
-        console.log('🚐 SHUTTLE PARTNER:');
+        console.log('🚕 TAXI PARTNER:');
         console.log('   Email:    carpartner@airgo.ng');
         console.log('   Password: Password123!');
-        console.log('   Seeded Shuttle: Airport Shuttle Chauffeur');
+        console.log('   Seeded Taxi: Taxi Chauffeur');
         console.log('--------------------------------------------------');
         console.log('👤 CLIENT:');
         console.log('   Email:    client@airgo.ng');
