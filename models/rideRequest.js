@@ -1,0 +1,28 @@
+const mongoose = require('mongoose');
+
+const rideRequestSchema = new mongoose.Schema({
+    userId: { type: String, required: true },
+    clientName: { type: String, required: true },
+    clientEmail: { type: String, required: true },
+    clientPhone: { type: String, required: true },
+    fromAddress: { type: String, required: true },
+    toAddress: { type: String, required: true },
+    checkIn: { type: String, required: true },
+    checkOut: { type: String, required: true },
+    distance: { type: Number, default: 0 },
+    offeredPrice: { type: String, required: true },
+    travelScope: { type: String, default: 'Intra-City' },
+    status: { type: String, enum: ['pending', 'accepted', 'cancelled'], default: 'pending' },
+    driverOffers: [{
+        driverId: { type: String, required: true },
+        driverName: { type: String, required: true },
+        driverEmail: { type: String },
+        driverPhone: { type: String },
+        fare: { type: Number, required: true },
+        vehicleDetails: { type: String },
+        createdAt: { type: Date, default: Date.now }
+    }],
+    createdAt: { type: Date, default: Date.now }
+});
+
+module.exports = mongoose.models.RideRequest || mongoose.model('RideRequest', rideRequestSchema);

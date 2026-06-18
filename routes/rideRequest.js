@@ -1,0 +1,404 @@
+const express = require('express');
+const router = express.Router();
+const jwt = require('jsonwebtoken');
+const User = require('../models/user');
+const Booking = require('../models/booking');
+const RideRequest = require('../models/rideRequest');
+
+// Helper to get authenticated user from authorization header
+async function getAuthUser(req) {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return null;
+        }
+        const token = authHeader.split(' ')[1];
+        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (!decoded || !decoded.userId) {
+            return null;
+        }
+        return await User.findById(decoded.userId);
+    } catch (err) {
+        return null;
+    }
+}
+
+// 🟢 1. POST: Create a RideRequest (Client initiates "Where to?")
+router.post('/', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const {
+            userId, clientName, clientEmail, clientPhone,
+            fromAddress, toAddress, checkIn, checkOut,
+            distance, offeredPrice, travelScope
+        } = req.body;
+
+        if (!fromAddress || !toAddress || !checkIn || !offeredPrice) {
+            return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn, offeredPrice)." });
+        }
+
+        const newRideRequest = new RideRequest({
+            userId: userId || authUser._id.toString(),
+            clientName: clientName || authUser.name,
+            clientEmail: clientEmail || authUser.email,
+            clientPhone: clientPhone || authUser.phoneNumber || authUser.phone || '',
+            fromAddress,
+            toAddress,
+            checkIn,
+            checkOut: checkOut || checkIn,
+            distance: Number(distance) || 0,
+            offeredPrice,
+            travelScope: travelScope || 'Intra-City',
+            status: 'pending'
+        });
+
+        const savedRequest = await newRideRequest.save();
+
+        // Broadcast real-time websocket event to connected drivers
+        const io = req.app.get('io');
+        if (io) {
+            io.to('drivers_room').emit('new_booking_request', savedRequest);
+            console.log(`📡 WebSocket: New ride request broadcast to drivers_room for ${savedRequest._id}`);
+        }
+
+        res.status(201).json({
+            message: "Ride request created successfully!",
+            rideRequestId: savedRequest._id.toString(),
+            rideRequest: savedRequest
+        });
+    } catch (error) {
+        console.error("Error creating ride request:", error);
+        res.status(500).json({ message: "Server error creating ride request" });
+    }
+});
+
+// 🟢 2. GET: Retrieve Available Ride Requests (for drivers/partners)
+router.get('/available', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (user.role !== 'partner' && user.role !== 'driver' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Access restricted to drivers/partners." });
+        }
+
+        const requests = await RideRequest.find({ status: 'pending' }).sort({ createdAt: -1 });
+        res.status(200).json(requests);
+    } catch (error) {
+        console.error("Error fetching available ride requests:", error);
+        res.status(500).json({ message: "Error fetching available ride requests" });
+    }
+});
+
+// 🟢 3. GET: Retrieve Pending Ride Requests for a specific client
+router.get('/user/:userId', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const requestedUserId = req.params.userId;
+        if (user.role !== 'admin' && user._id.toString() !== requestedUserId) {
+            return res.status(403).json({ message: "Forbidden. Access to other users' requests is restricted." });
+        }
+
+        const requests = await RideRequest.find({ userId: requestedUserId, status: 'pending' }).sort({ createdAt: -1 });
+        res.status(200).json(requests);
+    } catch (error) {
+        console.error("Error fetching user ride requests:", error);
+        res.status(500).json({ message: "Error fetching user ride requests" });
+    }
+});
+
+// 🟢 4. POST: Submit a Driver Bid / Counter-Offer on a RideRequest
+router.post('/:id/driver-offers', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers or partners can submit bids." });
+        }
+
+        const { fare, vehicleDetails } = req.body;
+        if (!fare) {
+            return res.status(400).json({ message: "Fare is required." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found" });
+        }
+
+        if (rideRequest.status !== 'pending') {
+            return res.status(400).json({ message: "Bids can only be submitted for pending ride requests." });
+        }
+
+        const driverId = authUser._id.toString();
+        // Remove any existing bid by this driver
+        rideRequest.driverOffers = rideRequest.driverOffers.filter(o => o.driverId !== driverId);
+        
+        rideRequest.driverOffers.push({
+            driverId,
+            driverName: authUser.name,
+            driverEmail: authUser.email,
+            driverPhone: authUser.phoneNumber || authUser.phone || '',
+            fare: Number(fare),
+            vehicleDetails: vehicleDetails || 'Premium Vehicle'
+        });
+
+        await rideRequest.save();
+
+        // Broadcast real-time websocket event to the client room
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('new_driver_bid', {
+                bookingId: rideRequest._id.toString(),
+                driverOffers: rideRequest.driverOffers
+            });
+            console.log(`📡 WebSocket: New driver bid broadcast to booking_${rideRequest._id}`);
+        }
+
+        res.status(200).json({ message: "Fare offer submitted successfully!", rideRequest });
+    } catch (error) {
+        console.error("Error submitting driver bid:", error);
+        res.status(500).json({ message: "Server error submitting driver bid" });
+    }
+});
+
+// 🟢 5. POST: Driver Accept Client Bid (Directly converts RideRequest to active Booking)
+router.post('/:id/accept', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers or partners can accept requests." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        if (rideRequest.status !== 'pending') {
+            return res.status(400).json({ message: "Ride request has already been claimed or cancelled." });
+        }
+
+        const driverId = authUser._id.toString();
+        const vehicleNumber = authUser.vehicleNumber || 'ABJ-888-GW';
+
+        // 1. Create a Booking document
+        const fromShort = rideRequest.fromAddress.split(',')[0];
+        const toShort = rideRequest.toAddress.split(',')[0];
+        const grossPrice = parseFloat(rideRequest.offeredPrice.replace(/[^0-9.-]+/g,"")) || 0;
+        
+        const commissionAmount = Math.round(grossPrice * 0.11);
+        const netPayout = grossPrice - commissionAmount;
+
+        const newBooking = new Booking({
+            userId: rideRequest.userId,
+            itemId: 'taxi_ride', // placeholder ID
+            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemType: 'car',
+            partnerId: driverId,
+            checkIn: rideRequest.checkIn,
+            checkOut: rideRequest.checkOut,
+            guests: 1,
+            totalPrice: grossPrice.toLocaleString(),
+            commissionAmount,
+            netPayout,
+            status: 'Pending Escrow',
+            clientName: rideRequest.clientName,
+            clientEmail: rideRequest.clientEmail,
+            clientPhone: rideRequest.clientPhone,
+            deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            vehicleNumber,
+            rentalType: 'Chauffeur Driven',
+            fuelPlan: 'Self Fueling',
+            travelScope: rideRequest.travelScope,
+            isOffer: false,
+            offerStatus: 'None'
+        });
+
+        const savedBooking = await newBooking.save();
+
+        // 2. Update RideRequest status
+        rideRequest.status = 'accepted';
+        await rideRequest.save();
+
+        // 3. Broadcast WebSocket events
+        const io = req.app.get('io');
+        if (io) {
+            // Send booking_updated with status "Accepted" to redirect the client
+            io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
+                _id: rideRequest._id.toString(),
+                status: 'Pending Escrow',
+                offerStatus: 'Accepted',
+                booking: savedBooking
+            });
+            // Send booking_claimed to remove it from other drivers' screens
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+            console.log(`📡 WebSocket: RideRequest accepted and converted. Broadcasted notifications.`);
+        }
+
+        res.status(200).json({
+            message: "Ride request accepted and booking created successfully!",
+            booking: savedBooking
+        });
+    } catch (error) {
+        console.error("Error accepting ride request:", error);
+        res.status(500).json({ message: "Server error accepting ride request" });
+    }
+});
+
+// 🟢 6. PUT: Client Accept Driver Offer / Submit Counter (Converts RideRequest to Booking)
+router.put('/:id/select-driver', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        const isClient = authUser._id.toString() === rideRequest.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the requesting client can select the driver." });
+        }
+
+        const { driverId, counterFare } = req.body;
+        if (!driverId) {
+            return res.status(400).json({ message: "Driver ID is required." });
+        }
+
+        const selectedOffer = rideRequest.driverOffers.find(o => o.driverId === driverId);
+        if (!selectedOffer && !counterFare) {
+            return res.status(404).json({ message: "Selected driver offer not found." });
+        }
+
+        // 1. Create a Booking document
+        const fromShort = rideRequest.fromAddress.split(',')[0];
+        const toShort = rideRequest.toAddress.split(',')[0];
+        
+        let grossPrice;
+        let isOffer = false;
+        let offerStatus = 'None';
+        
+        if (counterFare) {
+            grossPrice = Number(counterFare);
+            isOffer = true;
+            offerStatus = 'Pending Partner';
+        } else {
+            grossPrice = selectedOffer.fare;
+        }
+        
+        const commissionAmount = Math.round(grossPrice * 0.11);
+        const netPayout = grossPrice - commissionAmount;
+
+        const newBooking = new Booking({
+            userId: rideRequest.userId,
+            itemId: 'taxi_ride',
+            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemType: 'car',
+            partnerId: driverId,
+            checkIn: rideRequest.checkIn,
+            checkOut: rideRequest.checkOut,
+            guests: 1,
+            totalPrice: grossPrice.toLocaleString(),
+            commissionAmount,
+            netPayout,
+            status: 'Pending Escrow',
+            clientName: rideRequest.clientName,
+            clientEmail: rideRequest.clientEmail,
+            clientPhone: rideRequest.clientPhone,
+            deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            vehicleNumber: selectedOffer ? (selectedOffer.vehicleDetails || 'ABJ-888-GW') : 'ABJ-888-GW',
+            rentalType: 'Chauffeur Driven',
+            fuelPlan: 'Self Fueling',
+            travelScope: rideRequest.travelScope,
+            isOffer,
+            offerStatus
+        });
+
+        const savedBooking = await newBooking.save();
+
+        // 2. Update RideRequest status
+        rideRequest.status = 'accepted';
+        await rideRequest.save();
+
+        // 3. Broadcast WebSocket events
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
+                _id: rideRequest._id.toString(),
+                status: 'Pending Escrow',
+                offerStatus: 'Accepted',
+                booking: savedBooking
+            });
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+            console.log(`📡 WebSocket: Driver offer selected by client. Broadcasted notifications.`);
+        }
+
+        res.status(200).json({
+            message: "Driver bid accepted and booking created successfully!",
+            booking: savedBooking
+        });
+    } catch (error) {
+        console.error("Error accepting driver bid:", error);
+        res.status(500).json({ message: "Server error accepting driver bid" });
+    }
+});
+
+// 🟢 7. PUT: Cancel a RideRequest
+router.put('/:id/cancel', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        const isClient = authUser._id.toString() === rideRequest.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client can cancel the request." });
+        }
+
+        rideRequest.status = 'cancelled';
+        await rideRequest.save();
+
+        // Notify drivers to clear it from dashboard
+        const io = req.app.get('io');
+        if (io) {
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+        }
+
+        res.status(200).json({ message: "Ride request cancelled successfully.", rideRequest });
+    } catch (error) {
+        console.error("Error cancelling ride request:", error);
+        res.status(500).json({ message: "Server error cancelling ride request" });
+    }
+});
+
+module.exports = router;
