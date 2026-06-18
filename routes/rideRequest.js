@@ -135,6 +135,11 @@ router.post('/:id/driver-offers', async (req, res) => {
             return res.status(400).json({ message: "Fare is required." });
         }
 
+        const sanitizedFare = parseInt(String(fare).replace(/[^0-9]/g, ''), 10);
+        if (isNaN(sanitizedFare) || sanitizedFare <= 0) {
+            return res.status(400).json({ message: "Invalid fare amount." });
+        }
+
         const rideRequest = await RideRequest.findById(req.params.id);
         if (!rideRequest) {
             return res.status(404).json({ message: "Ride request not found" });
@@ -153,7 +158,7 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverName: authUser.name,
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
-            fare: Number(fare),
+            fare: sanitizedFare,
             vehicleDetails: vehicleDetails || 'Premium Vehicle'
         });
 
@@ -302,7 +307,11 @@ router.put('/:id/select-driver', async (req, res) => {
         let offerStatus = 'None';
         
         if (counterFare) {
-            grossPrice = Number(counterFare);
+            const sanitizedCounterFare = parseInt(String(counterFare).replace(/[^0-9]/g, ''), 10);
+            if (isNaN(sanitizedCounterFare) || sanitizedCounterFare <= 0) {
+                return res.status(400).json({ message: "Invalid counter fare offer." });
+            }
+            grossPrice = sanitizedCounterFare;
             isOffer = true;
             offerStatus = 'Pending Partner';
         } else {

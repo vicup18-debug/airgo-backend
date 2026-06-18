@@ -1513,8 +1513,12 @@ router.put('/:id/select-driver', async (req, res) => {
         if (counterFare) {
             booking.isOffer = true;
             booking.offerStatus = 'Pending Partner';
-            booking.offeredPrice = Number(counterFare).toLocaleString();
-            booking.totalPrice = Number(counterFare).toLocaleString();
+            const sanitizedCounterFare = parseInt(String(counterFare).replace(/[^0-9]/g, ''), 10);
+            if (isNaN(sanitizedCounterFare) || sanitizedCounterFare <= 0) {
+                return res.status(400).json({ message: "Invalid counter fare offer." });
+            }
+            booking.offeredPrice = sanitizedCounterFare.toLocaleString();
+            booking.totalPrice = sanitizedCounterFare.toLocaleString();
         } else {
             booking.isOffer = false;
             booking.offerStatus = 'None';
