@@ -70,6 +70,7 @@ const bookingSchema = new mongoose.Schema({
         vehicleDetails: { type: String },
         createdAt: { type: Date, default: Date.now }
     }],
+    city: { type: String, default: '' },
 
     createdAt: { type: Date, default: Date.now }
 });

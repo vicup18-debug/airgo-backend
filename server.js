@@ -55,7 +55,8 @@ app.use(express.json({
         req.rawBody = buf;
     }
 }));
-app.use('/api/bookings', require('./routes/booking'));
+const bookingRouter = require('./routes/booking');
+app.use('/api/bookings', bookingRouter);
 
 // ==========================================
 // ⚡ SECURE WEBSOCKETS SETUP
@@ -67,6 +68,7 @@ const io = new Server(server, {
     }
 });
 app.set('io', io);
+bookingRouter.setIo(io);
 
 // ==========================================
 // 🛣️ ROUTE MOUNTING
@@ -152,9 +154,23 @@ io.on('connection', (socket) => {
     });
 
     // Join drivers general channel for real-time alerts
-    socket.on('join_drivers', () => {
-        socket.join('drivers_room');
-        console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
+    socket.on('join_drivers', (data) => {
+        const city = data && data.city ? data.city.toLowerCase().trim() : '';
+        if (city) {
+            socket.join(`drivers_${city}`);
+            console.log(`👤 Socket ${socket.id} joined drivers alert channel for city: ${city}`);
+        } else {
+            socket.join('drivers_room');
+            console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
+        }
+    });
+
+    // Join partner room for private booking payment alerts
+    socket.on('join_partner', ({ partnerId }) => {
+        if (partnerId) {
+            socket.join(`partner_${partnerId}`);
+            console.log(`👤 Socket ${socket.id} joined partner room: partner_${partnerId}`);
+        }
     });
 
     // Join a specific booking room

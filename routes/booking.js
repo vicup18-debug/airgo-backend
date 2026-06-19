@@ -9,6 +9,8 @@ const Room = require('../models/room');
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
 
+let ioInstance = null;
+
 const formatDisplayDate = (dateStr, itemType) => {
     if (!dateStr) return 'N/A';
     try {
@@ -126,15 +128,28 @@ const notifyDriversOfRequest = async (booking) => {
     try {
         if (booking.itemType !== 'car') return;
 
-        // Find all drivers and car partners in the system
-        const drivers = await User.find({
+        const query = {
             $or: [
                 { role: 'driver' },
                 { role: 'partner', partnerType: { $in: ['car', 'shuttle', 'airport-shuttle'] } }
             ],
             isActive: true
-        });
-        console.log(`📣 Dispatched request for car booking ${booking._id} to ${drivers.length} registered drivers.`);
+        };
+
+        if (booking.city) {
+            query.$and = [
+                {
+                    $or: [
+                        { city: { $regex: new RegExp('^' + booking.city + '$', 'i') } },
+                        { city: { $in: [null, ''] } }
+                    ]
+                }
+            ];
+        }
+
+        // Find matching drivers and car partners in the system
+        const drivers = await User.find(query);
+        console.log(`📣 Dispatched request for car booking ${booking._id} in city '${booking.city || 'general'}' to ${drivers.length} drivers.`);
 
         // Log the driver notification event in AuditLog
         const logEntry = new AuditLog({
@@ -389,6 +404,16 @@ const confirmBookingPayment = async (bookingId, reference) => {
         await creditAffiliate(booking);
         await sendInvoiceToClient(booking);
         await notifyPartnerOfBooking(booking);
+
+        if (ioInstance) {
+            // Notify client room
+            ioInstance.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            // Notify specific partner (driver)
+            if (booking.partnerId) {
+                ioInstance.to(`partner_${booking.partnerId}`).emit('payment_received', booking);
+                console.log(`📡 WebSocket: payment_received emitted to partner_${booking.partnerId} for booking ${booking._id}`);
+            }
+        }
     }
     return booking;
 };
@@ -617,7 +642,7 @@ router.post('/', async (req, res) => {
             clientName, clientEmail, clientPhone, deliveryAddress,
             referredBy, rentalType, fuelPlan, travelScope,
             isOffer, offerStatus, offeredPrice, counterPrice,
-            couponCode
+            couponCode, city
         } = req.body;
 
         // 🟢 RESOLVE CLIENT & DETAILS FROM DATABASE
@@ -901,7 +926,8 @@ router.post('/', async (req, res) => {
             counterPrice: counterPrice || '',
             couponCode,
             discountApplied,
-            originalPrice
+            originalPrice,
+            city: city || ''
         });
 
         const savedBooking = await newBooking.save();
@@ -913,8 +939,14 @@ router.post('/', async (req, res) => {
             // Broadcast real-time websocket event to connected drivers
             const io = req.app.get('io');
             if (io) {
-                io.to('drivers_room').emit('new_booking_request', savedBooking);
-                console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
+                const bookingCity = savedBooking.city ? savedBooking.city.toLowerCase().trim() : '';
+                if (bookingCity) {
+                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', savedBooking);
+                    console.log(`📡 WebSocket: New booking request broadcast to drivers_${bookingCity} for ${savedBooking._id}`);
+                } else {
+                    io.to('drivers_room').emit('new_booking_request', savedBooking);
+                    console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
+                }
             }
         }
 
@@ -2062,5 +2094,9 @@ router.post('/:id/resend-email', async (req, res) => {
         res.status(500).json({ message: "Failed to resend email.", error: error.message });
     }
 });
+
+router.setIo = (io) => {
+    ioInstance = io;
+};
 
 module.exports = router;

@@ -575,7 +575,7 @@ router.post('/support', async (req, res) => {
 // 🟢 UPDATE USER PROFILE DETAILS (Task 10)
 router.put('/profile/:id', async (req, res) => {
     try {
-        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode } = req.body;
+        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city } = req.body;
         const user = await User.findById(req.params.id);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
@@ -615,6 +615,7 @@ router.put('/profile/:id', async (req, res) => {
         if (accountNumber !== undefined) user.accountNumber = accountNumber;
         if (accountName !== undefined) user.accountName = accountName;
         if (bankCode !== undefined) user.bankCode = bankCode;
+        if (city !== undefined) user.city = city;
 
         await user.save();
 

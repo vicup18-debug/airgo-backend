@@ -28,6 +28,7 @@ const userSchema = new mongoose.Schema({
     accountNumber: { type: String },
     accountName: { type: String },
     bankCode: { type: String },
+    city: { type: String, default: '' },
 
     partnerType: {
         type: String,

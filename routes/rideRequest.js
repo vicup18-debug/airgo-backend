@@ -35,7 +35,7 @@ router.post('/', async (req, res) => {
         const {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
-            distance, offeredPrice, travelScope
+            distance, offeredPrice, travelScope, city
         } = req.body;
 
         if (!fromAddress || !toAddress || !checkIn || !offeredPrice) {
@@ -54,6 +54,7 @@ router.post('/', async (req, res) => {
             distance: Number(distance) || 0,
             offeredPrice,
             travelScope: travelScope || 'Intra-City',
+            city: city || '',
             status: 'pending'
         });
 
@@ -62,8 +63,14 @@ router.post('/', async (req, res) => {
         // Broadcast real-time websocket event to connected drivers
         const io = req.app.get('io');
         if (io) {
-            io.to('drivers_room').emit('new_booking_request', savedRequest);
-            console.log(`📡 WebSocket: New ride request broadcast to drivers_room for ${savedRequest._id}`);
+            const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
+            if (reqCity) {
+                io.to(`drivers_${reqCity}`).emit('new_booking_request', savedRequest);
+                console.log(`📡 WebSocket: New ride request broadcast to drivers_${reqCity} for ${savedRequest._id}`);
+            } else {
+                io.to('drivers_room').emit('new_booking_request', savedRequest);
+                console.log(`📡 WebSocket: New ride request broadcast to drivers_room for ${savedRequest._id}`);
+            }
         }
 
         res.status(201).json({
@@ -89,7 +96,14 @@ router.get('/available', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Access restricted to drivers/partners." });
         }
 
-        const requests = await RideRequest.find({ status: 'pending' }).sort({ createdAt: -1 });
+        const query = { status: 'pending' };
+        if (user.city) {
+            query.$or = [
+                { city: { $regex: new RegExp('^' + user.city + '$', 'i') } },
+                { city: { $in: [null, ''] } }
+            ];
+        }
+        const requests = await RideRequest.find(query).sort({ createdAt: -1 });
         res.status(200).json(requests);
     } catch (error) {
         console.error("Error fetching available ride requests:", error);
@@ -234,6 +248,7 @@ router.post('/:id/accept', async (req, res) => {
             rentalType: 'Chauffeur Driven',
             fuelPlan: 'Self Fueling',
             travelScope: rideRequest.travelScope,
+            city: rideRequest.city || '',
             isOffer: false,
             offerStatus: 'None'
         });
@@ -342,6 +357,7 @@ router.put('/:id/select-driver', async (req, res) => {
             rentalType: 'Chauffeur Driven',
             fuelPlan: 'Self Fueling',
             travelScope: rideRequest.travelScope,
+            city: rideRequest.city || '',
             isOffer,
             offerStatus
         });
