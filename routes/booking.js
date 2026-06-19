@@ -1135,7 +1135,7 @@ router.put('/:id/status', async (req, res) => {
     }
 });
 
-// 🟢 4b. PUT: Start Trip (Driver requests to start the trip)
+// 🟢 4b. PUT: Start Trip (Driver or client requests to start the trip)
 router.put('/:id/start-trip', async (req, res) => {
     try {
         const authUser = await getAuthUser(req);
@@ -1148,11 +1148,12 @@ router.put('/:id/start-trip', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Only the assigned driver (partnerId) or admin can start the trip
+        // Both the assigned driver (partnerId), client (userId), or admin can start the trip
         const isPartner = authUser._id.toString() === booking.partnerId;
+        const isClient = authUser._id.toString() === booking.userId;
         const isAdmin = authUser.role === 'admin';
-        if (!isPartner && !isAdmin) {
-            return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver can start this trip." });
+        if (!isPartner && !isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver or client can start this trip." });
         }
 
         // Can only start trip if paid, confirmed, approved for disbursement, or pending escrow (for flex/testing)
@@ -1162,7 +1163,7 @@ router.put('/:id/start-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        booking.status = 'Trip Start Pending';
+        booking.status = 'Trip Started';
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1170,11 +1171,11 @@ router.put('/:id/start-trip', async (req, res) => {
         const clientEmail = booking.clientEmail || 'client@airgo.ng';
         const adminEmail = process.env.EMAIL_USER || 'vicup18@gmail.com';
 
-        const subject = `Airgo Trip Start Requested`;
-        const text = `Hello ${booking.clientName || 'Guest'},\n\nThis is to notify you that your driver has requested to start the trip for your booking: ${booking.itemName} (${booking._id.toString().substring(0, 8)}).\n\nPlease log in to your dashboard to confirm the trip start.\n\nBest regards,\nAirgo Concierge`;
+        const subject = `Airgo Trip Started`;
+        const text = `Hello ${booking.clientName || 'Guest'},\n\nThis is to notify you that the trip has started for your booking: ${booking.itemName} (${booking._id.toString().substring(0, 8)}).\n\nHave a safe trip!\n\nBest regards,\nAirgo Concierge`;
 
-        const adminSubject = `[TRIP START REQUESTED] Booking ${booking._id.toString().substring(0, 8)} - ${booking.itemName}`;
-        const adminText = `Hello Airgo Admin,\n\nDriver ${authUser.name} (${authUser.email}) has requested to start the trip for Booking Ref: ${booking._id}.\n\nClient Name: ${booking.clientName}\nClient Phone: ${booking.clientPhone}\nItem: ${booking.itemName}\nPrice: ₦${booking.totalPrice}\n\nAwaiting client confirmation.`;
+        const adminSubject = `[TRIP STARTED] Booking ${booking._id.toString().substring(0, 8)} - ${booking.itemName}`;
+        const adminText = `Hello Airgo Admin,\n\nTrip has started for Booking Ref: ${booking._id}.\n\nClient Name: ${booking.clientName}\nClient Phone: ${booking.clientPhone}\nItem: ${booking.itemName}\nPrice: ₦${booking.totalPrice}\n\nTrip is now active.`;
 
         // Send to Client
         if (clientEmail && clientEmail.toLowerCase().trim() !== 'client@airgo.ng') {
@@ -1249,16 +1250,16 @@ router.put('/:id/start-trip', async (req, res) => {
                 actorEmail: authUser.email,
                 actorName: authUser.name,
                 actorRole: authUser.role,
-                action: 'START_TRIP_REQUEST',
+                action: 'START_TRIP',
                 bookingId: booking._id.toString(),
-                details: { oldStatus, newStatus: 'Trip Start Pending' }
+                details: { oldStatus, newStatus: 'Trip Started' }
             });
             await logEntry.save();
         } catch (err) {
             console.error("Failed to write audit log for trip start:", err.message);
         }
 
-        res.status(200).json({ message: "Trip start requested successfully!", booking });
+        res.status(200).json({ message: "Trip started successfully!", booking });
     } catch (error) {
         console.error("Error starting trip:", error);
         res.status(500).json({ message: "Server error starting trip" });
@@ -1317,7 +1318,7 @@ router.put('/:id/confirm-start-trip', async (req, res) => {
     }
 });
 
-// 🟢 4d. PUT: End Trip (Client requests to end the trip)
+// 🟢 4d. PUT: End Trip (Client or driver requests to end the trip)
 router.put('/:id/end-trip', async (req, res) => {
     try {
         const authUser = await getAuthUser(req);
@@ -1330,11 +1331,12 @@ router.put('/:id/end-trip', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Only the assigned client (userId) or admin can end the trip
+        // Both the assigned client (userId), driver (partnerId), or admin can end the trip
         const isClient = authUser._id.toString() === booking.userId;
+        const isPartner = authUser._id.toString() === booking.partnerId;
         const isAdmin = authUser.role === 'admin';
-        if (!isClient && !isAdmin) {
-            return res.status(403).json({ message: "Forbidden. Only the client can request to end this trip." });
+        if (!isClient && !isPartner && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client or driver can end this trip." });
         }
 
         if (booking.status !== 'Trip Started') {
@@ -1342,7 +1344,7 @@ router.put('/:id/end-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        booking.status = 'Trip End Pending';
+        booking.status = 'Completed';
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1353,19 +1355,19 @@ router.put('/:id/end-trip', async (req, res) => {
                 actorEmail: authUser.email,
                 actorName: authUser.name,
                 actorRole: authUser.role,
-                action: 'END_TRIP_REQUEST',
+                action: 'END_TRIP',
                 bookingId: booking._id.toString(),
-                details: { oldStatus, newStatus: 'Trip End Pending' }
+                details: { oldStatus, newStatus: 'Completed' }
             });
             await logEntry.save();
         } catch (err) {
-            console.error("Failed to write audit log for end trip request:", err.message);
+            console.error("Failed to write audit log for end trip:", err.message);
         }
 
-        res.status(200).json({ message: "Trip end request submitted successfully!", booking });
+        res.status(200).json({ message: "Trip ended successfully!", booking });
     } catch (error) {
-        console.error("Error requesting trip end:", error);
-        res.status(500).json({ message: "Server error requesting trip end" });
+        console.error("Error ending trip:", error);
+        res.status(500).json({ message: "Server error ending trip" });
     }
 });
 
