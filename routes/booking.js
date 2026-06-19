@@ -76,21 +76,24 @@ const releaseInventory = async (booking) => {
                 await selectedTier.save();
             }
         } else if (booking.itemType === 'car') {
-            const selectedCar = await Car.findById(booking.itemId);
-            if (selectedCar && selectedCar.bookedDates) {
-                const startStr = booking.checkIn.split('T')[0];
-                const endStr = booking.checkOut.split('T')[0];
-                let d = new Date(startStr + 'T00:00:00.000Z');
-                const endD = new Date(endStr + 'T00:00:00.000Z');
-                while (d < endD) {
-                    const day = d.toISOString().split('T')[0];
-                    const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
-                    if (dayIndex > -1) {
-                        selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+            const mongoose = require('mongoose');
+            if (mongoose.Types.ObjectId.isValid(booking.itemId)) {
+                const selectedCar = await Car.findById(booking.itemId);
+                if (selectedCar && selectedCar.bookedDates) {
+                    const startStr = booking.checkIn.split('T')[0];
+                    const endStr = booking.checkOut.split('T')[0];
+                    let d = new Date(startStr + 'T00:00:00.000Z');
+                    const endD = new Date(endStr + 'T00:00:00.000Z');
+                    while (d < endD) {
+                        const day = d.toISOString().split('T')[0];
+                        const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                        if (dayIndex > -1) {
+                            selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                        }
+                        d.setUTCDate(d.getUTCDate() + 1);
                     }
-                    d.setUTCDate(d.getUTCDate() + 1);
+                    await selectedCar.save();
                 }
-                await selectedCar.save();
             }
         }
     } catch (err) {
@@ -351,7 +354,7 @@ const notifyPartnerOfBooking = async (booking) => {
 const verifyPaystackPayment = async (reference, expectedAmountString, expectedBookingId) => {
     try {
         const axios = require('axios');
-        const paystackSecret = process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60';
+        const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60').trim();
 
         const response = await axios.get(`https://api.paystack.co/transaction/verify/${reference.trim()}`, {
             headers: {
@@ -1660,7 +1663,6 @@ router.put('/:id', async (req, res) => {
                         if (gross > 0) {
                             let commissionAmount = 0;
                             let netPayout = 0;
-                            const selectedCar = await Car.findById(booking.itemId);
                             commissionAmount = Math.round(gross * 0.11);
                             netPayout = gross - commissionAmount;
                             booking.commissionAmount = commissionAmount;
@@ -1797,63 +1799,66 @@ router.put('/:id', async (req, res) => {
                     finalPriceString = String(Math.round(baseRoomCost + processingFee));
                 }
             } else if (booking.itemType === 'car') {
-                const selectedCar = await Car.findById(booking.itemId);
-                if (selectedCar) {
-                    // Release original dates
-                    const oldStartStr = booking.checkIn.split('T')[0];
-                    const oldEndStr = booking.checkOut.split('T')[0];
-                    let oldD = new Date(oldStartStr + 'T00:00:00.000Z');
-                    const oldEndD = new Date(oldEndStr + 'T00:00:00.000Z');
-                    while (oldD < oldEndD) {
-                        const day = oldD.toISOString().split('T')[0];
-                        const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
-                        if (dayIndex > -1) {
-                            selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                const mongoose = require('mongoose');
+                if (mongoose.Types.ObjectId.isValid(booking.itemId)) {
+                    const selectedCar = await Car.findById(booking.itemId);
+                    if (selectedCar) {
+                        // Release original dates
+                        const oldStartStr = booking.checkIn.split('T')[0];
+                        const oldEndStr = booking.checkOut.split('T')[0];
+                        let oldD = new Date(oldStartStr + 'T00:00:00.000Z');
+                        const oldEndD = new Date(oldEndStr + 'T00:00:00.000Z');
+                        while (oldD < oldEndD) {
+                            const day = oldD.toISOString().split('T')[0];
+                            const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                            if (dayIndex > -1) {
+                                selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
+                            }
+                            oldD.setUTCDate(oldD.getUTCDate() + 1);
                         }
-                        oldD.setUTCDate(oldD.getUTCDate() + 1);
-                    }
 
-                    // Block new dates
-                    const newStartStr = checkIn.split('T')[0];
-                    const newEndStr = checkOut.split('T')[0];
-                    let newD = new Date(newStartStr + 'T00:00:00.000Z');
-                    const newEndD = new Date(newEndStr + 'T00:00:00.000Z');
-                    let requestedDates = [];
-                    while (newD < newEndD) {
-                        requestedDates.push(newD.toISOString().split('T')[0]);
-                        newD.setUTCDate(newD.getUTCDate() + 1);
-                    }
-
-                    for (let day of requestedDates) {
-                        const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
-                        const currentBookedCount = dayMatch ? dayMatch.count : 0;
-                        if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
-                            return res.status(400).json({ message: `New dates unavailable: vehicle fully booked on ${day}` });
+                        // Block new dates
+                        const newStartStr = checkIn.split('T')[0];
+                        const newEndStr = checkOut.split('T')[0];
+                        let newD = new Date(newStartStr + 'T00:00:00.000Z');
+                        const newEndD = new Date(newEndStr + 'T00:00:00.000Z');
+                        let requestedDates = [];
+                        while (newD < newEndD) {
+                            requestedDates.push(newD.toISOString().split('T')[0]);
+                            newD.setUTCDate(newD.getUTCDate() + 1);
                         }
-                    }
 
-                    if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
-                    for (let day of requestedDates) {
-                        const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
-                        if (dayIndex > -1) {
-                            selectedCar.bookedDates[dayIndex].count += 1;
-                        } else {
-                            selectedCar.bookedDates.push({ date: day, count: 1 });
+                        for (let day of requestedDates) {
+                            const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
+                            const currentBookedCount = dayMatch ? dayMatch.count : 0;
+                            if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
+                                return res.status(400).json({ message: `New dates unavailable: vehicle fully booked on ${day}` });
+                            }
                         }
+
+                        if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
+                        for (let day of requestedDates) {
+                            const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                            if (dayIndex > -1) {
+                                selectedCar.bookedDates[dayIndex].count += 1;
+                            } else {
+                                selectedCar.bookedDates.push({ date: day, count: 1 });
+                            }
+                        }
+                        await selectedCar.save();
+
+                        // Recalculate price
+                        const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
+                        const discount = selectedCar.discountPercentage || 0;
+                        const discountedRate = Math.round(baseRetail * (1 - discount / 100));
+
+                        const selectedTravelScope = booking.travelScope || 'Intra-City';
+
+                        let dailyExtra = 0;
+                        if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
+
+                        finalPriceString = String(Math.round((discountedRate + dailyExtra) * activeDays));
                     }
-                    await selectedCar.save();
-
-                    // Recalculate price
-                    const baseRetail = selectedCar.retailPrice || selectedCar.price || 0;
-                    const discount = selectedCar.discountPercentage || 0;
-                    const discountedRate = Math.round(baseRetail * (1 - discount / 100));
-
-                    const selectedTravelScope = booking.travelScope || 'Intra-City';
-
-                    let dailyExtra = 0;
-                    if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
-
-                    finalPriceString = String(Math.round((discountedRate + dailyExtra) * activeDays));
                 }
             }
         }

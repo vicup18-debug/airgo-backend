@@ -638,7 +638,7 @@ router.post('/resolve-bank-account', async (req, res) => {
         }
 
         const axios = require('axios');
-        const paystackSecret = process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60';
+        const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60').trim();
 
         const response = await axios.get(`https://api.paystack.co/bank/resolve?account_number=${accountNumber.trim()}&bank_code=${bankCode.trim()}`, {
             headers: {

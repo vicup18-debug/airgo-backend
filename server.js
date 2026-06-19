@@ -102,7 +102,7 @@ app.get('/', (req, res) => {
 const crypto = require('crypto');
 app.post('/api/payments/webhook', async (req, res) => {
     try {
-        const secret = process.env.PAYSTACK_SECRET_KEY;
+        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
         const hash = crypto.createHmac('sha512', secret).update(req.rawBody).digest('hex');
 
         if (hash === req.headers['x-paystack-signature']) {
