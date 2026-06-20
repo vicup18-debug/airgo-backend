@@ -47,6 +47,9 @@ const broadcastBookingUpdate = (req, booking) => {
         const io = req.app.get('io');
         if (io) {
             io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            if (booking.partnerId) {
+                io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
+            }
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
     } catch (err) {
@@ -223,7 +226,7 @@ const transporter = nodemailer.createTransport({
 
 // 🟢 CREDIT AFFILIATE ON SUCCESSFUL ESCROW PAYMENT
 const creditAffiliate = async (booking) => {
-    if (booking.referredBy && !booking.affiliateCredited && ['Paid', 'Paid Out', 'Approved for Disbursement'].includes(booking.status)) {
+    if (booking.referredBy && !booking.affiliateCredited && ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement'].includes(booking.status)) {
         try {
             const Affiliate = require('../models/affiliate');
             const affiliate = await Affiliate.findOne({ email: booking.referredBy.toLowerCase() });
@@ -396,14 +399,14 @@ const confirmBookingPayment = async (bookingId, reference) => {
     if (!booking) return null;
 
     const oldStatus = booking.status;
-    booking.status = 'Paid';
+    booking.status = 'Paid - Escrow Secured';
     if (reference) {
         booking.paymentReference = reference;
     }
     await booking.save();
 
     // Trigger confirmation workflows if transitioning to Paid status
-    if (oldStatus !== 'Paid') {
+    if (oldStatus !== 'Paid' && oldStatus !== 'Paid - Escrow Secured') {
         await creditAffiliate(booking);
         await sendInvoiceToClient(booking);
         await notifyPartnerOfBooking(booking);
@@ -1059,9 +1062,9 @@ router.put('/:id/status', async (req, res) => {
         const isAdmin = authUser.role === 'admin';
 
         if (!isAdmin) {
-            if (isOwner && status === 'Paid') {
-                if (booking.status !== 'Pending Escrow') {
-                    return res.status(400).json({ message: "Status update forbidden. Booking is not pending." });
+            if (isOwner && (status === 'Paid' || status === 'Paid - Escrow Secured')) {
+                if (booking.status !== 'Pending Escrow' && booking.status !== 'Accepted') {
+                    return res.status(400).json({ message: "Status update forbidden. Booking is not pending or accepted." });
                 }
             } else {
                 return res.status(403).json({ message: "Forbidden. You do not have permission to update this booking status." });
@@ -1069,7 +1072,7 @@ router.put('/:id/status', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        if (status === 'Paid') {
+        if (status === 'Paid' || status === 'Paid - Escrow Secured') {
             if (!paymentReference) {
                 return res.status(400).json({ message: "Payment reference is required to verify payment." });
             }
@@ -1157,7 +1160,7 @@ router.put('/:id/start-trip', async (req, res) => {
         }
 
         // Can only start trip if paid, confirmed, approved for disbursement, or pending escrow (for flex/testing)
-        const allowedStatuses = ['Paid', 'Approved for Disbursement', 'Confirmed', 'Pending Escrow'];
+        const allowedStatuses = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed', 'Pending Escrow'];
         if (!allowedStatuses.includes(booking.status)) {
             return res.status(400).json({ message: `Cannot start trip. Booking is currently '${booking.status}'.` });
         }
@@ -1559,6 +1562,7 @@ router.put('/:id/select-driver', async (req, res) => {
         } else {
             booking.isOffer = false;
             booking.offerStatus = 'None';
+            booking.status = 'Accepted';
             booking.totalPrice = selectedOffer.fare.toLocaleString();
         }
 
@@ -1579,6 +1583,9 @@ router.put('/:id/select-driver', async (req, res) => {
         const io = req.app.get('io');
         if (io) {
             io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            if (booking.partnerId) {
+                io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
+            }
             io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
             console.log(`📡 WebSocket: booking_updated and booking_claimed emitted for ${booking._id}`);
         }
@@ -1629,7 +1636,7 @@ router.put('/:id', async (req, res) => {
                 booking.offerStatus = offerStatus;
                 updated = true;
                 if (offerStatus === 'Accepted') {
-                    booking.status = 'Pending Escrow';
+                    booking.status = 'Accepted';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);
@@ -1671,7 +1678,7 @@ router.put('/:id', async (req, res) => {
                             booking.netPayout = netPayout;
                         }
                     }
-                    booking.status = 'Pending Escrow';
+                    booking.status = 'Accepted';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);
@@ -1703,7 +1710,7 @@ router.put('/:id', async (req, res) => {
         }
 
         // Lock paid reservations check: If the booking status is Paid, it cannot be modified.
-        const lockedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Completed'];
+        const lockedStatuses = ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Completed'];
         if (lockedStatuses.includes(booking.status)) {
             return res.status(400).json({ message: "Security restriction: Paid bookings cannot be modified." });
         }
@@ -1942,7 +1949,7 @@ router.get('/:id/invoice', async (req, res) => {
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
         // Enforce invoice restriction: only available after payment has been confirmed
-        const allowedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'];
+        const allowedStatuses = ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'];
         if (!allowedStatuses.includes(booking.status)) {
             return res.status(403).send(`Invoice/receipt is not available for this booking status (status: ${booking.status}).`);
         }
@@ -1981,7 +1988,7 @@ router.delete('/:id', async (req, res) => {
         }
 
         // Lock paid reservations check: If the booking status is Paid, it cannot be deleted or archived.
-        const lockedStatuses = ['Paid', 'Paid Out', 'Approved for Disbursement', 'Completed'];
+        const lockedStatuses = ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Completed'];
         if (lockedStatuses.includes(booking.status)) {
             return res.status(400).json({ message: "Security restriction: Paid bookings cannot be deleted or archived." });
         }
@@ -2046,7 +2053,7 @@ router.post('/:id/resend-email', async (req, res) => {
         }
 
         // Check status and dispatch appropriate emails
-        if (['Paid', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'].includes(booking.status)) {
+        if (['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Confirmed', 'Completed'].includes(booking.status)) {
             // Resend invoice to client
             await sendInvoiceToClient(booking);
             // Resend notification to partner
@@ -2060,7 +2067,7 @@ router.post('/:id/resend-email', async (req, res) => {
             }
             
             return res.status(200).json({ message: "Confirmation emails resent successfully to client and partner." });
-        } else if (booking.status === 'Pending Escrow') {
+        } else if (booking.status === 'Pending Escrow' || booking.status === 'Accepted') {
             // Resend pending escrow email to client
             if (booking.clientEmail) {
                 const targetEmail = booking.clientEmail;

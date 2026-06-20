@@ -348,7 +348,7 @@ router.put('/:id/select-driver', async (req, res) => {
             totalPrice: grossPrice.toLocaleString(),
             commissionAmount,
             netPayout,
-            status: 'Pending Escrow',
+            status: 'Accepted',
             clientName: rideRequest.clientName,
             clientEmail: rideRequest.clientEmail,
             clientPhone: rideRequest.clientPhone,
@@ -373,10 +373,13 @@ router.put('/:id/select-driver', async (req, res) => {
         if (io) {
             io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
                 _id: rideRequest._id.toString(),
-                status: 'Pending Escrow',
+                status: 'Accepted',
                 offerStatus: 'Accepted',
                 booking: savedBooking
             });
+            if (savedBooking.partnerId) {
+                io.to(`partner_${savedBooking.partnerId}`).emit('booking_updated', savedBooking);
+            }
             io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
             console.log(`📡 WebSocket: Driver offer selected by client. Broadcasted notifications.`);
         }
