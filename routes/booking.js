@@ -1163,8 +1163,8 @@ router.put('/:id/start-trip', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver or client can start this trip." });
         }
 
-        // Can only start trip if paid, confirmed, approved for disbursement, or pending escrow (for flex/testing)
-        const allowedStatuses = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed', 'Pending Escrow'];
+        // Can only start trip if paid, confirmed, or approved for disbursement (escrow secured)
+        const allowedStatuses = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'];
         if (!allowedStatuses.includes(booking.status)) {
             return res.status(400).json({ message: `Cannot start trip. Booking is currently '${booking.status}'.` });
         }
