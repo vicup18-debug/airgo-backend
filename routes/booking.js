@@ -262,48 +262,52 @@ const sendInvoiceToClient = async (booking) => {
         doc.end();
 
         doc.on('end', async () => {
-            const pdfData = Buffer.concat(buffers);
-            const targetEmail = booking.clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
+            try {
+                const pdfData = Buffer.concat(buffers);
+                const targetEmail = booking.clientEmail || process.env.EMAIL_USER || 'vicup18@gmail.com';
 
-            if (targetEmail && targetEmail.toLowerCase().trim() === 'client@airgo.ng') {
-                console.log(`ℹ️ Skipping client invoice email dispatch to placeholder: ${targetEmail}`);
-                return;
-            }
-
-            const mailOptions = {
-                from: '"Airgo Concierge" <no-reply@airgo.ng>',
-                to: targetEmail,
-                subject: `Airgo Booking Confirmed: ${booking.itemName}`,
-                text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nBooking Reference: ${booking._id.toString().substring(0, 12).toUpperCase()}\n\nThank you for choosing Airgo.`,
-                attachments: [{ filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
-            };
-
-            if (process.env.RESEND_API_KEY) {
-                try {
-                    const axios = require('axios');
-                    await axios.post('https://api.resend.com/emails', {
-                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
-                        to: mailOptions.to,
-                        subject: mailOptions.subject,
-                        text: mailOptions.text,
-                        attachments: [{
-                            filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`,
-                            content: pdfData.toString('base64')
-                        }]
-                    }, {
-                        headers: {
-                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                            'Content-Type': 'application/json'
-                        }
-                    });
+                if (targetEmail && targetEmail.toLowerCase().trim() === 'client@airgo.ng') {
+                    console.log(`ℹ️ Skipping client invoice email dispatch to placeholder: ${targetEmail}`);
                     return;
-                } catch (apiError) {
-                    console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
                 }
-            }
 
-            await transporter.sendMail(mailOptions);
-            console.log(`✉️ Client invoice email sent to ${targetEmail} for booking ${booking._id}`);
+                const mailOptions = {
+                    from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                    to: targetEmail,
+                    subject: `Airgo Booking Confirmed: ${booking.itemName}`,
+                    text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nBooking Reference: ${booking._id.toString().substring(0, 12).toUpperCase()}\n\nThank you for choosing Airgo.`,
+                    attachments: [{ filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
+                };
+
+                if (process.env.RESEND_API_KEY) {
+                    try {
+                        const axios = require('axios');
+                        await axios.post('https://api.resend.com/emails', {
+                            from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
+                            to: mailOptions.to,
+                            subject: mailOptions.subject,
+                            text: mailOptions.text,
+                            attachments: [{
+                                filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`,
+                                content: pdfData.toString('base64')
+                            }]
+                        }, {
+                            headers: {
+                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                'Content-Type': 'application/json'
+                            }
+                        });
+                        return;
+                    } catch (apiError) {
+                        console.log("❌ Resend Booking Email Error:", apiError.response?.data || apiError.message);
+                    }
+                }
+
+                await transporter.sendMail(mailOptions);
+                console.log(`✉️ Client invoice email sent to ${targetEmail} for booking ${booking._id}`);
+            } catch (innerErr) {
+                console.error("❌ Failed inside doc.on('end') email sender:", innerErr);
+            }
         });
     } catch (emailError) {
         console.log("PDF/Email dispatch failed.", emailError.message);
@@ -2112,5 +2116,7 @@ router.post('/:id/resend-email', async (req, res) => {
 router.setIo = (io) => {
     ioInstance = io;
 };
+
+router.confirmBookingPayment = confirmBookingPayment;
 
 module.exports = router;
