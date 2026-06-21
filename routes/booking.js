@@ -379,7 +379,7 @@ const verifyPaystackPayment = async (reference, expectedAmountString, expectedBo
         }
 
         // Validate amount (Paystack works in kobo, so convert booking total price to kobo)
-        const expectedAmountKobo = Math.round(parseFloat(expectedAmountString.replace(/[^0-9.-]+/g,"")) * 100);
+        const expectedAmountKobo = Math.round(parseFloat(String(expectedAmountString).replace(/[^0-9.-]+/g,"")) * 100);
         if (data.amount !== expectedAmountKobo) {
             throw new Error(`Transaction amount mismatch. Expected ${expectedAmountKobo} kobo, got ${data.amount} kobo.`);
         }
