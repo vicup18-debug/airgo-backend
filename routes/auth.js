@@ -277,10 +277,10 @@ router.put('/approve-partner/:id', async (req, res) => {
         partner.isApproved = true;
         await partner.save();
 
-        // Send approval email to partner
+        // Send approval email to partner (background dispatch)
         try {
             const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-            await sendMailWithPreview({
+            sendMailWithPreview({
                 from: `"Airgo Concierge" <no-reply@airgo.ng>`,
                 to: partner.email,
                 subject: 'Airgo Partner Application Approved!',
@@ -294,10 +294,12 @@ router.put('/approve-partner/:id', async (req, res) => {
                     <p>Best regards,<br>Airgo Operations Team</p>
                 `,
                 text: `Hello ${partner.name || 'Partner'},\n\nWe are excited to inform you that your registration as an Airgo partner has been officially approved!\n\nYou can now log in to your partner dashboard to list your properties/vehicles and manage reservations.\n\nLogin URL: https://airgo.ng/login\n\nThank you for partnering with Airgo!\n\nBest regards,\nAirgo Operations Team`
+            }).catch(emailErr => {
+                console.error("❌ Failed to send partner approval email:", emailErr.message);
             });
-            console.log(`✉️ Partner approval notification email sent to ${partner.email}`);
-        } catch (emailErr) {
-            console.error("❌ Failed to send partner approval email:", emailErr.message);
+            console.log(`✉️ Partner approval notification email dispatch initiated for ${partner.email}`);
+        } catch (err) {
+            console.error("Error setting up partner approval mail:", err);
         }
 
         const updatedPartnerObj = partner.toObject();
@@ -527,8 +529,8 @@ router.post('/support', async (req, res) => {
             return res.status(400).json({ message: "Name, email, and message are required." });
         }
 
-        // Send email to Airgo Support
-        await sendMailWithPreview({
+        // Send email to Airgo Support (background dispatch)
+        sendMailWithPreview({
             from: `"Airgo Support Form" <no-reply@airgo.ng>`,
             to: `support@airgo.ng, airgotravelandtour@gmail.com`,
             subject: `Airgo Enquiry: ${subject} - ${name}`,
@@ -543,11 +545,11 @@ router.post('/support', async (req, res) => {
                 </div>
             `,
             text: `New Support/Enquiry Message\n\nName: ${name}\nEmail: ${email}\nSubject: ${subject}\nMessage:\n${message}`
-        });
+        }).catch(err => console.error("Support mail dispatch failed:", err));
 
-        // Optionally send a auto-response email to the client
+        // Optionally send a auto-response email to the client (background dispatch)
         try {
-            await sendMailWithPreview({
+            sendMailWithPreview({
                 from: `"Airgo Concierge" <no-reply@airgo.ng>`,
                 to: email,
                 subject: `Airgo Enquiry Received: ${subject}`,
@@ -560,9 +562,11 @@ router.post('/support', async (req, res) => {
                     <p><strong>Airgo Team</strong></p>
                 `,
                 text: `Hello ${name},\n\nThank you for reaching out to Airgo. We have received your inquiry regarding "${subject}" and our concierge team will get back to you as soon as possible.\n\nFor urgent requests, please contact our 24/7 hotline at +234 707 834 4409.\n\nBest regards,\nAirgo Team`
+            }).catch(clientErr => {
+                console.error("Auto-response email to client failed:", clientErr.message);
             });
         } catch (clientErr) {
-            console.error("Auto-response email to client failed:", clientErr.message);
+            console.error("Auto-response email setup failed:", clientErr.message);
         }
 
         res.status(200).json({ message: "Support ticket received and email dispatched." });
