@@ -638,7 +638,10 @@ router.post('/resolve-bank-account', async (req, res) => {
         }
 
         const axios = require('axios');
-        const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || 'sk_test_61a557b44747ebc7b415a770fa30d7c3bb135f60').trim();
+        const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+        if (!paystackSecret) {
+            throw new Error("Paystack Secret Key is not configured on the server. Please add PAYSTACK_SECRET_KEY to your environment variables.");
+        }
 
         const response = await axios.get(`https://api.paystack.co/bank/resolve?account_number=${accountNumber.trim()}&bank_code=${bankCode.trim()}`, {
             headers: {
@@ -658,7 +661,7 @@ router.post('/resolve-bank-account', async (req, res) => {
         }
     } catch (error) {
         console.error("Error resolving bank account via Paystack:", error.response?.data || error.message);
-        const errMsg = error.response?.data?.message || "Invalid account details or bank resolution failed.";
+        const errMsg = error.response?.data?.message || error.message || "Invalid account details or bank resolution failed.";
         res.status(400).json({ success: false, message: errMsg });
     }
 });
