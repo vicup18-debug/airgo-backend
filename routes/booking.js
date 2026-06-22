@@ -456,23 +456,43 @@ function generatePremiumPDF(booking, doc) {
     doc.fillColor('#718096').fontSize(10).font('Helvetica-Bold').text('ISSUED TO:', 50, y);
     doc.text('ESTABLISHED INVENTORIES FOR:', 300, y);
 
-    y += 18;
-    doc.fillColor('#1A202C').fontSize(13).font('Helvetica-Bold').text(clientName || 'Valued Airgo Guest', 50, y);
-    doc.text(itemName, 300, y);
+    let yLeft = y + 18;
+    let yRight = y + 18;
 
-    y += 18;
-    doc.fillColor('#4A5568').fontSize(11).font('Helvetica').text(`Email: ${booking.clientEmail || 'N/A'}`, 50, y);
-    doc.text(`Category: ${itemType.toUpperCase()}`, 300, y);
-    y += 14;
-    doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, y);
-    doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, y);
-    y += 14;
-    doc.text(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, 50, y);
+    // Left Column (Issued To)
+    doc.fillColor('#1A202C').fontSize(13).font('Helvetica-Bold').text(clientName || 'Valued Airgo Guest', 50, yLeft, { width: 230 });
+    yLeft += doc.heightOfString(clientName || 'Valued Airgo Guest', { width: 230 }) + 6;
+
+    doc.fillColor('#4A5568').fontSize(11).font('Helvetica');
+    
+    doc.text(`Email: ${booking.clientEmail || 'N/A'}`, 50, yLeft, { width: 230 });
+    yLeft += doc.heightOfString(`Email: ${booking.clientEmail || 'N/A'}`, { width: 230 }) + 4;
+    
+    doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, yLeft, { width: 230 });
+    yLeft += doc.heightOfString(`Phone: ${booking.clientPhone || 'N/A'}`, { width: 230 }) + 4;
+    
+    doc.text(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, 50, yLeft, { width: 230 });
+    yLeft += doc.heightOfString(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, { width: 230 }) + 4;
+
+    // Right Column (Established Inventories For)
+    doc.fillColor('#1A202C').fontSize(13).font('Helvetica-Bold').text(itemName, 300, yRight, { width: 240 });
+    yRight += doc.heightOfString(itemName || '', { width: 240 }) + 6;
+
+    doc.fillColor('#4A5568').fontSize(11).font('Helvetica');
+    
+    doc.text(`Category: ${itemType.toUpperCase()}`, 300, yRight, { width: 240 });
+    yRight += doc.heightOfString(`Category: ${itemType.toUpperCase()}`, { width: 240 }) + 4;
+    
+    doc.text(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, 300, yRight, { width: 240 });
+    yRight += doc.heightOfString(`Location/Address: ${booking.deliveryAddress || 'Nigeria'}`, { width: 240 }) + 4;
+    
     if (itemType === 'car' && booking.vehicleNumber) {
-        doc.text(`Vehicle Plate No: ${booking.vehicleNumber}`, 300, y);
+        doc.text(`Vehicle Plate No: ${booking.vehicleNumber}`, 300, yRight, { width: 240 });
+        yRight += doc.heightOfString(`Vehicle Plate No: ${booking.vehicleNumber}`, { width: 240 }) + 4;
     }
 
-    y += 40;
+    // Set y to the maximum of both columns + spacing
+    y = Math.max(yLeft, yRight) + 20;
     
     // Draw horizontal line separator
     doc.moveTo(50, y).lineTo(doc.page.width - 50, y).strokeColor('#E2E8F0').lineWidth(1).stroke();
