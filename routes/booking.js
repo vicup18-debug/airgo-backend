@@ -246,10 +246,51 @@ const autoCompleteActiveTrips = async () => {
     }
 };
 
+const autoCancelUnpaidBids = async () => {
+    try {
+        const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
+        // Find bookings where status is 'Accepted' or 'Pending Escrow' AND updatedAt is older than 20 minutes
+        const expiredBookings = await Booking.find({
+            status: { $in: ['Accepted', 'Pending Escrow'] },
+            updatedAt: { $lt: twentyMinutesAgo },
+            itemType: 'car'
+        });
+
+        if (expiredBookings.length > 0) {
+            console.log(`⏰ Found ${expiredBookings.length} unpaid accepted/pending escrow bookings to auto-cancel.`);
+            for (let booking of expiredBookings) {
+                try {
+                    await releaseInventory(booking);
+                    booking.status = 'Cancelled';
+                    await booking.save();
+                    
+                    // Broadcast WebSocket updates
+                    const io = ioInstance;
+                    if (io) {
+                        if (booking.driverId) {
+                            io.to(`driver_${booking.driverId}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
+                            console.log(`📡 WebSocket: Sent booking_cancelled to driver_${booking.driverId} for booking ${booking._id}`);
+                        }
+                        io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
+                    }
+                    broadcastBookingUpdate(null, booking);
+                    console.log(`❌ Auto-cancelled unpaid booking ${booking._id}`);
+                } catch (err) {
+                    console.error(`Error auto-cancelling unpaid booking ${booking._id}:`, err);
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error running autoCancelUnpaidBids job:", error);
+    }
+};
+
 // Run the auto-cancellation check every 1 minute
 setInterval(autoCancelPendingBookings, 60 * 1000);
 // Run the auto-completion check every 1 minute
 setInterval(autoCompleteActiveTrips, 60 * 1000);
+// Run the unpaid bids cancellation check every 1 minute
+setInterval(autoCancelUnpaidBids, 60 * 1000);
 
 // Helper to notify drivers of a new car booking request
 const notifyDriversOfRequest = async (booking) => {

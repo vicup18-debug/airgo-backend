@@ -76,7 +76,13 @@ const bookingSchema = new mongoose.Schema({
     }],
     city: { type: String, default: '' },
 
-    createdAt: { type: Date, default: Date.now }
+    createdAt: { type: Date, default: Date.now },
+    updatedAt: { type: Date, default: Date.now }
+});
+
+bookingSchema.pre('save', function(next) {
+    this.updatedAt = new Date();
+    next();
 });
 
 // Prevent overwrite errors if the server restarts
