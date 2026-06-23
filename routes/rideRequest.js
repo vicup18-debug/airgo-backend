@@ -227,6 +227,15 @@ router.post('/:id/accept', async (req, res) => {
         const partnerId = car ? car.partnerId : driverId;
         const vehicleNumber = car ? car.vehicleNumber : (authUser.vehicleNumber || 'ABJ-888-GW');
 
+        const driverName = authUser.name;
+        let partnerName = driverName;
+        if (partnerId !== driverId) {
+            const partnerUser = await User.findById(partnerId);
+            if (partnerUser) {
+                partnerName = partnerUser.name;
+            }
+        }
+
         // 1. Create a Booking document
         const fromShort = rideRequest.fromAddress.split(',')[0];
         const toShort = rideRequest.toAddress.split(',')[0];
@@ -241,7 +250,9 @@ router.post('/:id/accept', async (req, res) => {
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
+            partnerName: partnerName,
             driverId: driverId,
+            driverName: driverName,
             checkIn: rideRequest.checkIn,
             checkOut: rideRequest.checkOut,
             guests: 1,
@@ -322,9 +333,20 @@ router.put('/:id/select-driver', async (req, res) => {
             return res.status(404).json({ message: "Selected driver offer not found." });
         }
 
+        // Look up driver User record
+        const driverUser = await User.findById(driverId);
+        const driverName = driverUser ? driverUser.name : (selectedOffer ? selectedOffer.driverName : 'Driver');
+
         // Look up assigned vehicle and owner
         const car = await Car.findOne({ driverId });
         const partnerId = car ? car.partnerId : driverId;
+        let partnerName = driverName;
+        if (partnerId !== driverId) {
+            const partnerUser = await User.findById(partnerId);
+            if (partnerUser) {
+                partnerName = partnerUser.name;
+            }
+        }
 
         // 1. Create a Booking document
         const fromShort = rideRequest.fromAddress.split(',')[0];
@@ -355,7 +377,9 @@ router.put('/:id/select-driver', async (req, res) => {
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
+            partnerName: partnerName,
             driverId: driverId,
+            driverName: driverName,
             checkIn: rideRequest.checkIn,
             checkOut: rideRequest.checkOut,
             guests: 1,

@@ -44,7 +44,7 @@ const formatDisplayDate = (dateStr, itemType) => {
 };
 const broadcastBookingUpdate = (req, booking) => {
     try {
-        const io = req.app.get('io');
+        const io = req ? req.app.get('io') : ioInstance;
         if (io) {
             io.to(`booking_${booking._id}`).emit('booking_updated', booking);
             if (booking.partnerId) {
@@ -57,6 +57,89 @@ const broadcastBookingUpdate = (req, booking) => {
         }
     } catch (err) {
         console.error("Failed to broadcast websocket event:", err);
+    }
+};
+
+// Helper to initiate Paystack Transfer to Asset Owner (Partner)
+const initiatePaystackPayout = async (booking) => {
+    try {
+        const axios = require('axios');
+        const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+        if (!paystackSecret) {
+            throw new Error("Paystack Secret Key is not configured on the server. Please add PAYSTACK_SECRET_KEY to your environment variables.");
+        }
+
+        // Fetch partner details
+        const partner = await User.findById(booking.partnerId);
+        if (!partner) {
+            throw new Error(`Partner not found with ID: ${booking.partnerId}`);
+        }
+
+        // Check if bank details are complete
+        if (!partner.accountNumber || !partner.bankCode) {
+            throw new Error(`Partner has incomplete bank details (Account: ${partner.accountNumber}, Bank Code: ${partner.bankCode})`);
+        }
+
+        // 1. Create Transfer Recipient
+        const recipientResponse = await axios.post(
+            'https://api.paystack.co/transferrecipient',
+            {
+                type: 'nuban',
+                name: partner.accountName || partner.name,
+                account_number: partner.accountNumber,
+                bank_code: partner.bankCode,
+                currency: 'NGN'
+            },
+            {
+                headers: {
+                    Authorization: `Bearer ${paystackSecret}`,
+                    'Content-Type': 'application/json'
+                }
+            }
+        );
+
+        if (!recipientResponse.data || !recipientResponse.data.status) {
+            throw new Error(recipientResponse.data?.message || "Failed to create transfer recipient");
+        }
+
+        const recipientCode = recipientResponse.data.data.recipient_code;
+        if (!recipientCode) {
+            throw new Error("Recipient code not found in response");
+        }
+
+        // Convert payout to kobo. Net payout is in booking.netPayout (NGN)
+        const payoutKobo = Math.round((booking.netPayout || 0) * 100);
+        if (payoutKobo <= 0) {
+            throw new Error(`Invalid payout amount: ${booking.netPayout}`);
+        }
+
+        // 2. Initiate Transfer
+        const transferResponse = await axios.post(
+            'https://api.paystack.co/transfer',
+            {
+                source: 'balance',
+                amount: payoutKobo,
+                recipient: recipientCode,
+                reason: `Airgo Trip Payout: Booking ${booking._id}`
+            },
+            {
+                headers: {
+                    Authorization: `Bearer ${paystackSecret}`,
+                    'Content-Type': 'application/json'
+                }
+            }
+        );
+
+        if (!transferResponse.data || !transferResponse.data.status) {
+            throw new Error(transferResponse.data?.message || "Failed to initiate transfer");
+        }
+
+        console.log(`💸 Paystack Transfer initiated successfully for booking ${booking._id} to partner ${partner._id}. Reference: ${transferResponse.data.data.reference}`);
+        return transferResponse.data.data;
+    } catch (error) {
+        const errorMsg = error.response?.data?.message || error.message || "Unknown Paystack transfer error";
+        console.error(`Paystack payout failed for booking ${booking._id}:`, errorMsg);
+        throw new Error(errorMsg);
     }
 };
 
@@ -129,8 +212,44 @@ const autoCancelPendingBookings = async () => {
     }
 };
 
+const autoCompleteActiveTrips = async () => {
+    try {
+        const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const expiredTrips = await Booking.find({
+            status: 'Trip Started',
+            tripStartedAt: { $lt: twentyFourHoursAgo },
+            itemType: 'car'
+        });
+
+        if (expiredTrips.length > 0) {
+            console.log(`⏰ Found ${expiredTrips.length} active trips older than 24 hours to auto-complete.`);
+            for (let booking of expiredTrips) {
+                try {
+                    console.log(`🔄 Auto-completing expired trip ${booking._id}`);
+                    try {
+                        await initiatePaystackPayout(booking);
+                        booking.status = 'Completed & Disbursed';
+                    } catch (payoutErr) {
+                        console.error(`Paystack payout failed for auto-completed booking ${booking._id}:`, payoutErr.message);
+                        booking.status = 'Completed';
+                    }
+                    await booking.save();
+                    broadcastBookingUpdate(null, booking);
+                    console.log(`✅ Auto-completed trip ${booking._id}`);
+                } catch (err) {
+                    console.error(`Error completing expired trip ${booking._id}:`, err);
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error running auto-completion job:", error);
+    }
+};
+
 // Run the auto-cancellation check every 1 minute
 setInterval(autoCancelPendingBookings, 60 * 1000);
+// Run the auto-completion check every 1 minute
+setInterval(autoCompleteActiveTrips, 60 * 1000);
 
 // Helper to notify drivers of a new car booking request
 const notifyDriversOfRequest = async (booking) => {
@@ -1235,6 +1354,7 @@ router.put('/:id/start-trip', async (req, res) => {
 
         const oldStatus = booking.status;
         booking.status = 'Trip Started';
+        booking.tripStartedAt = new Date();
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1363,6 +1483,7 @@ router.put('/:id/confirm-start-trip', async (req, res) => {
 
         const oldStatus = booking.status;
         booking.status = 'Trip Started';
+        booking.tripStartedAt = new Date();
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1416,6 +1537,14 @@ router.put('/:id/end-trip', async (req, res) => {
 
         const oldStatus = booking.status;
         booking.status = 'Completed';
+        if (booking.itemType === 'car') {
+            try {
+                await initiatePaystackPayout(booking);
+                booking.status = 'Completed & Disbursed';
+            } catch (payoutErr) {
+                console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
+            }
+        }
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1468,6 +1597,14 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
 
         const oldStatus = booking.status;
         booking.status = 'Completed';
+        if (booking.itemType === 'car') {
+            try {
+                await initiatePaystackPayout(booking);
+                booking.status = 'Completed & Disbursed';
+            } catch (payoutErr) {
+                console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
+            }
+        }
         await booking.save();
         broadcastBookingUpdate(req, booking);
 

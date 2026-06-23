@@ -7,7 +7,10 @@ const bookingSchema = new mongoose.Schema({
     itemName: { type: String, required: true },
     itemType: { type: String, enum: ['hotel', 'car'], required: true },
     partnerId: { type: String, required: true },
+    partnerName: { type: String },
     driverId: { type: String },
+    driverName: { type: String },
+    tripStartedAt: { type: Date },
 
     // 🟢 DATES & GUESTS
     checkIn: { type: String, required: true },
@@ -33,7 +36,7 @@ const bookingSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['Pending Escrow', 'Accepted', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Cancelled', 'Archived', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'],
+        enum: ['Pending Escrow', 'Accepted', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Cancelled', 'Archived', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'],
         default: 'Pending Escrow'
     },
     vehicleNumber: { type: String },
