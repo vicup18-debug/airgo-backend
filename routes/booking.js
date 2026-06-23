@@ -50,6 +50,9 @@ const broadcastBookingUpdate = (req, booking) => {
             if (booking.partnerId) {
                 io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
             }
+            if (booking.driverId) {
+                io.to(`driver_${booking.driverId}`).emit('booking_updated', booking);
+            }
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
     } catch (err) {
@@ -318,42 +321,75 @@ const sendInvoiceToClient = async (booking) => {
 const notifyPartnerOfBooking = async (booking) => {
     try {
         const partner = await User.findById(booking.partnerId);
-        if (!partner || !partner.email) {
+        if (partner && partner.email) {
+            const mailOptions = {
+                from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                to: partner.email,
+                subject: `Confirmed Reservation: ${booking.itemName}`,
+                text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Check-out: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
+            };
+
+            if (process.env.RESEND_API_KEY) {
+                try {
+                    const axios = require('axios');
+                    await axios.post('https://api.resend.com/emails', {
+                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
+                        to: mailOptions.to,
+                        subject: mailOptions.subject,
+                        text: mailOptions.text
+                    }, {
+                        headers: {
+                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                            'Content-Type': 'application/json'
+                        }
+                    });
+                } catch (apiError) {
+                    console.log("❌ Resend Partner Email Error:", apiError.response?.data || apiError.message);
+                }
+            } else {
+                await transporter.sendMail(mailOptions);
+                console.log(`✉️ Partner notification email sent to ${partner.email} for booking ${booking._id}`);
+            }
+        } else {
             console.log(`No partner found or no email for partnerId ${booking.partnerId}`);
-            return;
         }
 
-        const mailOptions = {
-            from: '"Airgo Concierge" <no-reply@airgo.ng>',
-            to: partner.email,
-            subject: `Confirmed Reservation: ${booking.itemName}`,
-            text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Check-out: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
-        };
+        // Also notify assigned driver if driverId is present
+        if (booking.driverId) {
+            const driver = await User.findById(booking.driverId);
+            if (driver && driver.email) {
+                const driverMailOptions = {
+                    from: '"Airgo Concierge" <no-reply@airgo.ng>',
+                    to: driver.email,
+                    subject: `Assigned Taxi Ride: ${booking.itemName}`,
+                    text: `Hello ${driver.name || 'Driver'},\n\nYou have been assigned a new taxi ride.\n\nDetails:\n- Ride: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Client Phone: ${booking.clientPhone || 'N/A'}\n- Pickup: ${booking.checkIn}\n- Price/Fare: ₦${booking.totalPrice}\n\nPlease log in to the Airgo Driver App to manage this trip.\n\nBest regards,\nAirgo Team`
+                };
 
-        if (process.env.RESEND_API_KEY) {
-            try {
-                const axios = require('axios');
-                await axios.post('https://api.resend.com/emails', {
-                    from: process.env.RESEND_FROM_EMAIL || mailOptions.from || '"Airgo Concierge" <no-reply@airgo.ng>',
-                    to: mailOptions.to,
-                    subject: mailOptions.subject,
-                    text: mailOptions.text
-                }, {
-                    headers: {
-                        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                        'Content-Type': 'application/json'
+                if (process.env.RESEND_API_KEY) {
+                    try {
+                        const axios = require('axios');
+                        await axios.post('https://api.resend.com/emails', {
+                            from: process.env.RESEND_FROM_EMAIL || driverMailOptions.from,
+                            to: driverMailOptions.to,
+                            subject: driverMailOptions.subject,
+                            text: driverMailOptions.text
+                        }, {
+                            headers: {
+                                'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                'Content-Type': 'application/json'
+                            }
+                        });
+                    } catch (apiError) {
+                        console.log("❌ Resend Driver Email Error:", apiError.response?.data || apiError.message);
                     }
-                });
-                return;
-            } catch (apiError) {
-                console.log("❌ Resend Partner Email Error:", apiError.response?.data || apiError.message);
+                } else {
+                    await transporter.sendMail(driverMailOptions);
+                    console.log(`✉️ Driver notification email sent to ${driver.email} for booking ${booking._id}`);
+                }
             }
         }
-
-        await transporter.sendMail(mailOptions);
-        console.log(`✉️ Partner notification email sent to ${partner.email} for booking ${booking._id}`);
     } catch (err) {
-        console.error("Failed to notify partner by email:", err);
+        console.error("Failed to notify partner/driver by email:", err);
     }
 };
 
@@ -579,6 +615,11 @@ router.get('/', async (req, res) => {
             const secureId = user._id.toString();
             query = { partnerId: secureId };
             redact = true;
+        } else if (user.role === 'driver') {
+            // Driver sees bookings assigned to them (full details are not redacted so they can perform the trip)
+            const secureId = user._id.toString();
+            query = { driverId: secureId };
+            redact = false;
         } else {
             // Clients see only their bookings (full details are okay for their own bookings)
             const secureId = user._id.toString();
@@ -613,8 +654,8 @@ router.get('/available-requests', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        if (user.role !== 'partner' && user.role !== 'driver' && user.role !== 'admin') {
-            return res.status(403).json({ message: "Forbidden. Access restricted to drivers/partners." });
+        if (user.role !== 'driver' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Access restricted to drivers." });
         }
 
         // Available requests are: itemType === 'car', status === 'Pending Escrow', partnerId === 'airgo_direct'
@@ -1178,8 +1219,8 @@ router.put('/:id/start-trip', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Both the assigned driver (partnerId), client (userId), or admin can start the trip
-        const isPartner = authUser._id.toString() === booking.partnerId;
+        // Both the assigned driver (partnerId/driverId), client (userId), or admin can start the trip
+        const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isClient = authUser._id.toString() === booking.userId;
         const isAdmin = authUser.role === 'admin';
         if (!isPartner && !isClient && !isAdmin) {
@@ -1361,9 +1402,9 @@ router.put('/:id/end-trip', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Both the assigned client (userId), driver (partnerId), or admin can end the trip
+        // Both the assigned client (userId), driver (partnerId/driverId), or admin can end the trip
         const isClient = authUser._id.toString() === booking.userId;
-        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isAdmin = authUser.role === 'admin';
         if (!isClient && !isPartner && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the client or driver can end this trip." });
@@ -1414,8 +1455,8 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Only the assigned driver (partnerId) or admin can confirm the end
-        const isPartner = authUser._id.toString() === booking.partnerId;
+        // Only the assigned driver (partnerId/driverId) or admin can confirm the end
+        const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isAdmin = authUser.role === 'admin';
         if (!isPartner && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver can confirm this trip end." });
@@ -1461,8 +1502,8 @@ router.post('/:id/driver-offers', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
-            return res.status(403).json({ message: "Forbidden. Only drivers or partners can submit fare offers." });
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can submit fare offers." });
         }
 
         const { fare, vehicleDetails } = req.body;
@@ -1480,6 +1521,10 @@ router.post('/:id/driver-offers', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
+        // Look up assigned vehicle details
+        const car = await Car.findOne({ driverId });
+        const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
+
         booking.driverOffers = booking.driverOffers.filter(o => o.driverId !== driverId);
         booking.driverOffers.push({
             driverId,
@@ -1487,7 +1532,7 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
             fare: Number(fare),
-            vehicleDetails: vehicleDetails || ''
+            vehicleDetails: resolvedVehicleDetails
         });
 
         await booking.save();
@@ -1575,7 +1620,11 @@ router.put('/:id/select-driver', async (req, res) => {
             return res.status(404).json({ message: "Selected driver offer not found on this booking." });
         }
 
-        booking.partnerId = driverId;
+        // Look up assigned vehicle and owner
+        const car = await Car.findOne({ driverId });
+        booking.partnerId = car ? car.partnerId : driverId;
+        booking.driverId = driverId;
+        booking.vehicleNumber = car ? car.vehicleNumber : (selectedOffer.vehicleDetails || 'ABJ-888-GW');
 
         if (counterFare) {
             booking.isOffer = true;
@@ -1636,9 +1685,9 @@ router.put('/:id', async (req, res) => {
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
-        // Security check: Only admin OR the booking owner OR the booking partner can edit
+        // Security check: Only admin OR the booking owner OR the booking partner/driver can edit
         const isOwner = authUser._id.toString() === booking.userId;
-        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isAdmin = authUser.role === 'admin';
         if (!isAdmin && !isOwner && !isPartner) {
             return res.status(403).json({ message: "Forbidden. You do not have permission to modify this booking." });
@@ -2070,9 +2119,9 @@ router.post('/:id/resend-email', async (req, res) => {
             return res.status(404).json({ message: "Booking not found" });
         }
 
-        // Authorization check: Only admin, the client themselves, or the partner of the booking can resend
+        // Authorization check: Only admin, the client themselves, or the partner/driver of the booking can resend
         const isClient = authUser._id.toString() === booking.userId;
-        const isPartner = authUser._id.toString() === booking.partnerId;
+        const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isAdmin = authUser.role === 'admin';
 
         if (!isClient && !isPartner && !isAdmin) {

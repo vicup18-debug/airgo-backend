@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/user');
 const Booking = require('../models/booking');
 const RideRequest = require('../models/rideRequest');
+const Car = require('../models/cars');
 
 // Helper to get authenticated user from authorization header
 async function getAuthUser(req) {
@@ -92,8 +93,8 @@ router.get('/available', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        if (user.role !== 'partner' && user.role !== 'driver' && user.role !== 'admin') {
-            return res.status(403).json({ message: "Forbidden. Access restricted to drivers/partners." });
+        if (user.role !== 'driver' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Access restricted to drivers." });
         }
 
         const query = { status: 'pending' };
@@ -140,8 +141,8 @@ router.post('/:id/driver-offers', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
-            return res.status(403).json({ message: "Forbidden. Only drivers or partners can submit bids." });
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can submit bids." });
         }
 
         const { fare, vehicleDetails } = req.body;
@@ -164,6 +165,10 @@ router.post('/:id/driver-offers', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
+        // Look up vehicle assigned to the driver
+        const car = await Car.findOne({ driverId });
+        const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
+
         // Remove any existing bid by this driver
         rideRequest.driverOffers = rideRequest.driverOffers.filter(o => o.driverId !== driverId);
         
@@ -173,7 +178,7 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
             fare: sanitizedFare,
-            vehicleDetails: vehicleDetails || 'Premium Vehicle'
+            vehicleDetails: resolvedVehicleDetails
         });
 
         await rideRequest.save();
@@ -203,8 +208,8 @@ router.post('/:id/accept', async (req, res) => {
             return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         }
 
-        if (authUser.role !== 'driver' && authUser.role !== 'partner' && authUser.role !== 'admin') {
-            return res.status(403).json({ message: "Forbidden. Only drivers or partners can accept requests." });
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can accept requests." });
         }
 
         const rideRequest = await RideRequest.findById(req.params.id);
@@ -217,7 +222,10 @@ router.post('/:id/accept', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
-        const vehicleNumber = authUser.vehicleNumber || 'ABJ-888-GW';
+        // Look up assigned vehicle and owner
+        const car = await Car.findOne({ driverId });
+        const partnerId = car ? car.partnerId : driverId;
+        const vehicleNumber = car ? car.vehicleNumber : (authUser.vehicleNumber || 'ABJ-888-GW');
 
         // 1. Create a Booking document
         const fromShort = rideRequest.fromAddress.split(',')[0];
@@ -232,7 +240,8 @@ router.post('/:id/accept', async (req, res) => {
             itemId: 'taxi_ride', // placeholder ID
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
-            partnerId: driverId,
+            partnerId: partnerId,
+            driverId: driverId,
             checkIn: rideRequest.checkIn,
             checkOut: rideRequest.checkOut,
             guests: 1,
@@ -313,6 +322,10 @@ router.put('/:id/select-driver', async (req, res) => {
             return res.status(404).json({ message: "Selected driver offer not found." });
         }
 
+        // Look up assigned vehicle and owner
+        const car = await Car.findOne({ driverId });
+        const partnerId = car ? car.partnerId : driverId;
+
         // 1. Create a Booking document
         const fromShort = rideRequest.fromAddress.split(',')[0];
         const toShort = rideRequest.toAddress.split(',')[0];
@@ -341,7 +354,8 @@ router.put('/:id/select-driver', async (req, res) => {
             itemId: 'taxi_ride',
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
-            partnerId: driverId,
+            partnerId: partnerId,
+            driverId: driverId,
             checkIn: rideRequest.checkIn,
             checkOut: rideRequest.checkOut,
             guests: 1,

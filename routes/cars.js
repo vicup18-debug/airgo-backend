@@ -49,6 +49,53 @@ router.get('/', async (req, res) => {
     }
 });
 
+// Helper to handle driver creation/update
+async function handleDriverAssignment(body, carData) {
+    if (body.driverEmail === '') {
+        carData.driverId = '';
+        carData.driverName = '';
+        carData.driverEmail = '';
+        carData.driverPhone = '';
+        return;
+    }
+    if (body.driverEmail) {
+        const email = body.driverEmail.trim().toLowerCase();
+        let driverUser = await User.findOne({ email });
+        const bcrypt = require('bcryptjs');
+        if (!driverUser) {
+            const password = body.driverPassword || '123456';
+            const salt = await bcrypt.genSalt(10);
+            const hashedPassword = await bcrypt.hash(password, salt);
+            driverUser = new User({
+                name: body.driverName || 'Driver',
+                email: email,
+                password: hashedPassword,
+                phoneNumber: body.driverPhone || '',
+                role: 'driver',
+                isEmailVerified: true,
+                isActive: true,
+                isApproved: true
+            });
+            await driverUser.save();
+        } else {
+            driverUser.role = 'driver';
+            driverUser.isActive = true;
+            driverUser.isApproved = true;
+            if (body.driverPassword) {
+                const salt = await bcrypt.genSalt(10);
+                driverUser.password = await bcrypt.hash(body.driverPassword, salt);
+            }
+            if (body.driverName) driverUser.name = body.driverName;
+            if (body.driverPhone) driverUser.phoneNumber = body.driverPhone;
+            await driverUser.save();
+        }
+        carData.driverId = driverUser._id.toString();
+        carData.driverName = driverUser.name;
+        carData.driverEmail = driverUser.email;
+        carData.driverPhone = driverUser.phoneNumber;
+    }
+}
+
 // POST a new car (Superadmin/Partner)
 router.post('/', async (req, res) => {
     try {
@@ -77,6 +124,9 @@ router.post('/', async (req, res) => {
             carData.price = retail;
             carData.netPrice = Math.round(retail * 0.89);
         }
+
+        // Intercept driver details and create/update User profile
+        await handleDriverAssignment(req.body, carData);
 
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -143,10 +193,31 @@ router.put('/:id', async (req, res) => {
         if (req.body.location !== undefined) updates.location = req.body.location;
         if (req.body.state !== undefined) updates.state = req.body.state;
 
+        // Intercept driver details update
+        if (req.body.driverEmail !== undefined) {
+            await handleDriverAssignment(req.body, updates);
+        } else {
+            if (req.body.driverName !== undefined) updates.driverName = req.body.driverName;
+            if (req.body.driverPhone !== undefined) updates.driverPhone = req.body.driverPhone;
+        }
+
         const updatedCar = await Car.findByIdAndUpdate(req.params.id, updates, { new: true });
         res.status(200).json({ message: "Car updated!", car: updatedCar });
     } catch (error) {
         res.status(500).json({ message: "Error updating car", error: error.message });
+    }
+});
+
+// GET the car assigned to a specific driver
+router.get('/driver/:driverId', async (req, res) => {
+    try {
+        const car = await Car.findOne({ driverId: req.params.driverId });
+        if (!car) {
+            return res.status(404).json({ message: "No vehicle assigned to this driver." });
+        }
+        res.status(200).json(car);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 

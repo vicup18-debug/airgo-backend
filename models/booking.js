@@ -7,6 +7,7 @@ const bookingSchema = new mongoose.Schema({
     itemName: { type: String, required: true },
     itemType: { type: String, enum: ['hotel', 'car'], required: true },
     partnerId: { type: String, required: true },
+    driverId: { type: String },
 
     // 🟢 DATES & GUESTS
     checkIn: { type: String, required: true },
