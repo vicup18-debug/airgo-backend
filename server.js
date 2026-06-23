@@ -82,6 +82,7 @@ app.use('/api/affiliates', require('./routes/affiliates'));
 app.use('/api/chats', require('./routes/chats'));
 app.use('/api/coupons', require('./routes/coupons'));
 app.use('/api/ride-requests', require('./routes/rideRequest'));
+app.use('/api/driver', require('./routes/driver'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -173,6 +174,22 @@ io.on('connection', (socket) => {
         }
     });
 
+    // Join private driver room for targeted dispatches
+    socket.on('join_driver', async ({ driverId }) => {
+        if (driverId) {
+            socket.join(driverId);
+            socket.driverId = driverId;
+            console.log(`👤 Socket ${socket.id} joined driver room: ${driverId}`);
+            try {
+                const User = require('./models/user');
+                await User.findByIdAndUpdate(driverId, { isOnline: true });
+                console.log(`🟢 Driver ${driverId} marked online`);
+            } catch (err) {
+                console.error(`Error marking driver ${driverId} online:`, err);
+            }
+        }
+    });
+
     // Join a specific booking room
     socket.on('join_booking_chat', ({ bookingId }) => {
         socket.join(bookingId);
@@ -199,8 +216,17 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
         console.log('User disconnected from WebSocket');
+        if (socket.driverId) {
+            try {
+                const User = require('./models/user');
+                await User.findByIdAndUpdate(socket.driverId, { isOnline: false });
+                console.log(`🔴 Driver ${socket.driverId} marked offline`);
+            } catch (err) {
+                console.error(`Error marking driver ${socket.driverId} offline:`, err);
+            }
+        }
     });
 });
 

@@ -80,9 +80,8 @@ const bookingSchema = new mongoose.Schema({
     updatedAt: { type: Date, default: Date.now }
 });
 
-bookingSchema.pre('save', function(next) {
+bookingSchema.pre('save', function() {
     this.updatedAt = new Date();
-    next();
 });
 
 // Prevent overwrite errors if the server restarts

@@ -22,6 +22,16 @@ const rideRequestSchema = new mongoose.Schema({
         vehicleDetails: { type: String },
         createdAt: { type: Date, default: Date.now }
     }],
+    pickupCoords: {
+        type: {
+            type: String,
+            enum: ['Point'],
+            default: 'Point'
+        },
+        coordinates: {
+            type: [Number] // [longitude, latitude]
+        }
+    },
     city: { type: String, default: '' },
     createdAt: { type: Date, default: Date.now }
 });

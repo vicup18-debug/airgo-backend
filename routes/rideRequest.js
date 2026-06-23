@@ -36,11 +36,24 @@ router.post('/', async (req, res) => {
         const {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
-            distance, offeredPrice, travelScope, city
+            distance, offeredPrice, travelScope, city,
+            pickupCoords
         } = req.body;
 
         if (!fromAddress || !toAddress || !checkIn || !offeredPrice) {
             return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn, offeredPrice)." });
+        }
+
+        let parsedPickupCoords = undefined;
+        if (pickupCoords && Array.isArray(pickupCoords.coordinates)) {
+            const lon = parseFloat(pickupCoords.coordinates[0]);
+            const lat = parseFloat(pickupCoords.coordinates[1]);
+            if (!isNaN(lon) && !isNaN(lat)) {
+                parsedPickupCoords = {
+                    type: 'Point',
+                    coordinates: [lon, lat]
+                };
+            }
         }
 
         const newRideRequest = new RideRequest({
@@ -56,21 +69,54 @@ router.post('/', async (req, res) => {
             offeredPrice,
             travelScope: travelScope || 'Intra-City',
             city: city || '',
-            status: 'pending'
+            status: 'pending',
+            pickupCoords: parsedPickupCoords
         });
 
         const savedRequest = await newRideRequest.save();
 
-        // Broadcast real-time websocket event to connected drivers
+        // Find online drivers within 5,000 meters (5km)
+        let nearbyDrivers = [];
+        if (parsedPickupCoords) {
+            try {
+                nearbyDrivers = await User.find({
+                    role: 'driver',
+                    isOnline: true,
+                    currentLocation: {
+                        $near: {
+                            $geometry: {
+                                type: 'Point',
+                                coordinates: parsedPickupCoords.coordinates
+                            },
+                            $maxDistance: 5000 // 5,000 meters
+                        }
+                    }
+                });
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers within 5km.`);
+            } catch (queryErr) {
+                console.error("Proximity query error:", queryErr);
+            }
+        }
+
+        // Broadcast real-time websocket event using targeted or fallback strategy
         const io = req.app.get('io');
         if (io) {
-            const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
-            if (reqCity) {
-                io.to(`drivers_${reqCity}`).emit('new_booking_request', savedRequest);
-                console.log(`📡 WebSocket: New ride request broadcast to drivers_${reqCity} for ${savedRequest._id}`);
+            if (nearbyDrivers.length > 0) {
+                nearbyDrivers.forEach(driver => {
+                    const driverRoom = driver._id.toString();
+                    io.to(driverRoom).emit('new_booking_request', savedRequest);
+                    console.log(`📡 WebSocket: Sniper dispatched ride request to driver room: ${driverRoom}`);
+                });
             } else {
-                io.to('drivers_room').emit('new_booking_request', savedRequest);
-                console.log(`📡 WebSocket: New ride request broadcast to drivers_room for ${savedRequest._id}`);
+                // Fallback to city-wide or general channel broadcast
+                const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
+                if (reqCity) {
+                    io.to(`drivers_${reqCity}`).emit('new_booking_request', savedRequest);
+                    console.log(`📡 WebSocket: No nearby drivers. Fallback broadcast to drivers_${reqCity} for ${savedRequest._id}`);
+                } else {
+                    io.to('drivers_room').emit('new_booking_request', savedRequest);
+                    console.log(`📡 WebSocket: No nearby drivers. Fallback broadcast to drivers_room for ${savedRequest._id}`);
+                }
             }
         }
 

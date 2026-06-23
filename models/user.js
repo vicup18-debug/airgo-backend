@@ -56,7 +56,26 @@ const userSchema = new mongoose.Schema({
     resetPasswordExpires: { type: Date },
     isDeleted: { type: Boolean, default: false },
 
+    // 🟢 LOCATION & REAL-TIME TELEMETRY
+    currentLocation: {
+        type: {
+            type: String,
+            enum: ['Point'],
+            default: 'Point'
+        },
+        coordinates: {
+            type: [Number], // [longitude, latitude]
+            default: [0, 0]
+        }
+    },
+    isOnline: {
+        type: Boolean,
+        default: false
+    },
+
     createdAt: { type: Date, default: Date.now }
 });
+
+userSchema.index({ currentLocation: '2dsphere' });
 
 module.exports = mongoose.model('user', userSchema);
