@@ -51,7 +51,7 @@ const broadcastBookingUpdate = (req, booking) => {
                 io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
             }
             if (booking.driverId) {
-                io.to(`driver_${booking.driverId}`).emit('booking_updated', booking);
+                io.to(booking.driverId).emit('booking_updated', booking);
             }
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
@@ -201,10 +201,25 @@ const autoCancelPendingBookings = async () => {
         if (expiredBookings.length > 0) {
             console.log(`⏰ Found ${expiredBookings.length} expired Pending Escrow bookings to auto-cancel.`);
             for (let booking of expiredBookings) {
-                await releaseInventory(booking);
-                booking.status = 'Cancelled';
-                await booking.save();
-                console.log(`❌ Auto-cancelled expired booking ${booking._id}`);
+                try {
+                    await releaseInventory(booking);
+                    booking.status = 'Cancelled';
+                    await booking.save();
+                    
+                    // Broadcast WebSocket updates to client and driver rooms
+                    const io = ioInstance;
+                    if (io) {
+                        if (booking.driverId) {
+                            io.to(booking.driverId).emit('booking_cancelled', { bookingId: booking._id.toString() });
+                            console.log(`📡 WebSocket: Sent booking_cancelled to driver_${booking.driverId} for booking ${booking._id}`);
+                        }
+                        io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
+                    }
+                    broadcastBookingUpdate(null, booking);
+                    console.log(`❌ Auto-cancelled expired booking ${booking._id}`);
+                } catch (err) {
+                    console.error(`Error auto-cancelling expired booking ${booking._id}:`, err);
+                }
             }
         }
     } catch (error) {

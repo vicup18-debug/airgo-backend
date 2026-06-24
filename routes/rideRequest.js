@@ -464,6 +464,9 @@ router.put('/:id/select-driver', async (req, res) => {
             if (savedBooking.partnerId) {
                 io.to(`partner_${savedBooking.partnerId}`).emit('booking_updated', savedBooking);
             }
+            if (savedBooking.driverId) {
+                io.to(savedBooking.driverId).emit('booking_updated', savedBooking);
+            }
             io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
             console.log(`📡 WebSocket: Driver offer selected by client. Broadcasted notifications.`);
         }
