@@ -38,12 +38,13 @@ router.get('/booking/:bookingId', async (req, res) => {
             return res.status(404).json({ message: "Booking not found." });
         }
 
-        // Authorize access: client, partner, or admin can read the chat
+        // Authorize access: client, partner, driver, or admin can read the chat
         const isClient = booking.userId === user._id.toString();
         const isPartner = booking.partnerId === user._id.toString();
+        const isDriver = booking.driverId === user._id.toString();
         const isAdmin = user.role === 'admin';
 
-        if (!isClient && !isPartner && !isAdmin) {
+        if (!isClient && !isPartner && !isDriver && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. You cannot view this chat." });
         }
 
@@ -72,12 +73,13 @@ router.post('/message', async (req, res) => {
             return res.status(404).json({ message: "Booking not found." });
         }
 
-        // Authorize access: client, partner, or admin can write
+        // Authorize access: client, partner, driver, or admin can write
         const isClient = booking.userId === user._id.toString();
         const isPartner = booking.partnerId === user._id.toString();
+        const isDriver = booking.driverId === user._id.toString();
         const isAdmin = user.role === 'admin';
 
-        if (!isClient && !isPartner && !isAdmin) {
+        if (!isClient && !isPartner && !isDriver && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. You cannot send messages in this chat." });
         }
 
@@ -87,7 +89,7 @@ router.post('/message', async (req, res) => {
             return res.status(400).json({ message: "Phone number exchange is prohibited to prevent off-platform transactions." });
         }
 
-        const senderRole = isAdmin ? 'admin' : (isPartner ? 'partner' : 'client');
+        const senderRole = isAdmin ? 'admin' : ((isPartner || isDriver) ? 'partner' : 'client');
 
         const newMessage = new Message({
             bookingId,

@@ -210,9 +210,43 @@ io.on('connection', (socket) => {
     });
 
     // VoIP signaling forwarder
-    socket.on('voip_signal', (data) => {
+    socket.on('voip_signal', async (data) => {
         if (data && data.bookingId) {
             socket.to(data.bookingId).emit('voip_signal', data);
+
+            // If it's a new call offer, notify the recipient globally so their chatroom auto-opens!
+            if (data.type === 'offer') {
+                try {
+                    const Booking = require('./models/booking');
+                    const booking = await Booking.findById(data.bookingId);
+                    if (booking) {
+                        // If client is calling -> notify driver room
+                        if (data.senderId === booking.userId) {
+                            if (booking.driverId) {
+                                io.to(booking.driverId).emit('incoming_call_alert', {
+                                    bookingId: booking._id.toString(),
+                                    bookingName: booking.partnerName || 'Client Call',
+                                    callerName: data.senderName || 'Client',
+                                    offer: data.offer
+                                });
+                                console.log(`📡 WebSocket: Routed incoming_call_alert to driver ${booking.driverId}`);
+                            }
+                        } 
+                        // If driver/partner is calling -> notify client in booking room
+                        else {
+                            io.to(`booking_${booking._id}`).emit('incoming_call_alert', {
+                                bookingId: booking._id.toString(),
+                                bookingName: booking.partnerName || 'Driver Call',
+                                callerName: data.senderName || 'Driver',
+                                offer: data.offer
+                            });
+                            console.log(`📡 WebSocket: Routed incoming_call_alert to client booking_${booking._id}`);
+                        }
+                    }
+                } catch (err) {
+                    console.error("Error routing global incoming call alert:", err);
+                }
+            }
         }
     });
 
