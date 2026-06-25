@@ -1831,7 +1831,7 @@ router.put('/:id/select-driver', async (req, res) => {
         } else {
             booking.isOffer = false;
             booking.offerStatus = 'None';
-            booking.status = 'Accepted';
+            booking.status = 'Pending Escrow';
             booking.totalPrice = selectedOffer.fare.toLocaleString();
         }
 
@@ -1905,7 +1905,7 @@ router.put('/:id', async (req, res) => {
                 booking.offerStatus = offerStatus;
                 updated = true;
                 if (offerStatus === 'Accepted') {
-                    booking.status = 'Accepted';
+                    booking.status = 'Pending Escrow';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);
@@ -1947,7 +1947,7 @@ router.put('/:id', async (req, res) => {
                             booking.netPayout = netPayout;
                         }
                     }
-                    booking.status = 'Accepted';
+                    booking.status = 'Pending Escrow';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);

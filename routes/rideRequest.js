@@ -5,6 +5,7 @@ const User = require('../models/user');
 const Booking = require('../models/booking');
 const RideRequest = require('../models/rideRequest');
 const Car = require('../models/cars');
+const { messaging } = require('../utils/firebase');
 
 // Helper to get authenticated user from authorization header
 async function getAuthUser(req) {
@@ -118,6 +119,49 @@ router.post('/', async (req, res) => {
                     console.log(`📡 WebSocket: No nearby drivers. Fallback broadcast to drivers_room for ${savedRequest._id}`);
                 }
             }
+        }
+
+        // Broadcast FCM Push Notifications in the background (fail-safe)
+        if (messaging) {
+            (async () => {
+                try {
+                    let targetDrivers = [];
+                    if (nearbyDrivers.length > 0) {
+                        targetDrivers = nearbyDrivers;
+                    } else {
+                        // Fallback: Query all online drivers in the city or general
+                        const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
+                        const query = { role: 'driver', isOnline: true };
+                        if (reqCity) {
+                            query.city = new RegExp(`^${reqCity}$`, 'i');
+                        }
+                        targetDrivers = await User.find(query);
+                    }
+
+                    // Extract tokens
+                    const tokens = targetDrivers
+                        .map(d => d.fcmToken)
+                        .filter(token => typeof token === 'string' && token.trim().length > 0);
+
+                    if (tokens.length > 0) {
+                        const payload = {
+                            notification: {
+                                title: "🚕 New Ride Request Available!",
+                                body: `From: ${savedRequest.fromAddress.split(',')[0]} ➔ ${savedRequest.toAddress.split(',')[0]} | Price: ₦${Number(savedRequest.offeredPrice.replace(/[^0-9.-]+/g,"") || 0).toLocaleString()}`
+                            },
+                            data: {
+                                bookingId: savedRequest._id.toString(),
+                                click_action: '/driver'
+                            },
+                            tokens: tokens
+                        };
+                        const response = await messaging.sendEachForMulticast(payload);
+                        console.log(`📡 FCM Push: Successfully sent ${response.successCount} notifications (${response.failureCount} failed).`);
+                    }
+                } catch (pushErr) {
+                    console.error("❌ FCM Push Alert Error:", pushErr);
+                }
+            })();
         }
 
         res.status(201).json({
@@ -432,7 +476,7 @@ router.put('/:id/select-driver', async (req, res) => {
             totalPrice: grossPrice.toLocaleString(),
             commissionAmount,
             netPayout,
-            status: 'Accepted',
+            status: 'Pending Escrow',
             clientName: rideRequest.clientName,
             clientEmail: rideRequest.clientEmail,
             clientPhone: rideRequest.clientPhone,

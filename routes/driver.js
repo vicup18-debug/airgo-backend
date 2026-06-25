@@ -45,4 +45,30 @@ router.put('/location', verifyToken, async (req, res) => {
     }
 });
 
+// 🟢 PUT: Register/Update FCM Push Notification Token
+router.put('/fcm-token', verifyToken, async (req, res) => {
+    try {
+        const { fcmToken } = req.body;
+        if (!fcmToken) {
+            return res.status(400).json({ error: "FCM Token is required." });
+        }
+
+        const driverId = req.user.userId;
+        const driver = await User.findByIdAndUpdate(
+            driverId,
+            { fcmToken },
+            { new: true }
+        );
+
+        if (!driver) {
+            return res.status(404).json({ error: "Driver not found." });
+        }
+
+        res.status(200).json({ message: "Driver FCM token registered successfully." });
+    } catch (error) {
+        console.error("FCM registration error:", error);
+        res.status(500).json({ error: "Server error registering FCM token." });
+    }
+});
+
 module.exports = router;
