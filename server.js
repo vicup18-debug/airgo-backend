@@ -218,7 +218,10 @@ io.on('connection', (socket) => {
             if (data.type === 'offer') {
                 try {
                     const Booking = require('./models/booking');
+                    const User = require('./models/user');
+                    const { messaging } = require('./utils/firebase');
                     const booking = await Booking.findById(data.bookingId);
+                    
                     if (booking) {
                         // If client is calling -> notify driver room
                         if (data.senderId === booking.userId) {
@@ -230,6 +233,32 @@ io.on('connection', (socket) => {
                                     offer: data.offer
                                 });
                                 console.log(`📡 WebSocket: Routed incoming_call_alert to driver ${booking.driverId}`);
+                                
+                                // Send background FCM push alert to the driver
+                                const driverUser = await User.findById(booking.driverId);
+                                if (driverUser && driverUser.fcmToken && messaging) {
+                                    try {
+                                        const payload = {
+                                            notification: {
+                                                title: "📞 Incoming Voice Call!",
+                                                body: `Call from Passenger regarding trip: ${booking.itemName}`
+                                            },
+                                            data: {
+                                                bookingId: booking._id.toString(),
+                                                bookingName: booking.partnerName || 'Client Call',
+                                                callerName: data.senderName || 'Client',
+                                                offer: JSON.stringify(data.offer),
+                                                type: 'incoming_call',
+                                                click_action: '/driver'
+                                            },
+                                            token: driverUser.fcmToken
+                                        };
+                                        await messaging.send(payload);
+                                        console.log(`📡 FCM Push VoIP: Sent incoming call alert to driver ${booking.driverId}`);
+                                    } catch (fcmErr) {
+                                        console.error("FCM Push VoIP driver error:", fcmErr);
+                                    }
+                                }
                             }
                         } 
                         // If driver/partner is calling -> notify client in booking room
@@ -241,6 +270,33 @@ io.on('connection', (socket) => {
                                 offer: data.offer
                             });
                             console.log(`📡 WebSocket: Routed incoming_call_alert to client booking_${booking._id}`);
+                            
+                            // Send background FCM push alert to the passenger (client)
+                            const clientUser = await User.findById(booking.userId);
+                            if (clientUser && clientUser.fcmToken && messaging) {
+                                try {
+                                    const payload = {
+                                        notification: {
+                                            title: "📞 Incoming Voice Call!",
+                                            body: `Call from Driver regarding trip: ${booking.itemName}`
+                                        },
+                                        data: {
+                                            bookingId: booking._id.toString(),
+                                            bookingName: booking.partnerName || 'Driver Call',
+                                            callerName: data.senderName || 'Driver',
+                                            offer: JSON.stringify(data.offer),
+                                            type: 'incoming_call',
+                                            click_action: '/dashboard'
+                                        },
+                                        token: clientUser.fcmToken
+                                    };
+                                    await messaging.send(payload);
+                                    console.log(`📡 FCM Push VoIP: Sent incoming call alert to client ${booking.userId}`);
+                                } catch (fcmErr) {
+                                        console.error("FCM Push VoIP client error:", fcmErr);
+                                    }
+                                }
+                            }
                         }
                     }
                 } catch (err) {
