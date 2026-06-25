@@ -293,8 +293,7 @@ io.on('connection', (socket) => {
                                     await messaging.send(payload);
                                     console.log(`📡 FCM Push VoIP: Sent incoming call alert to client ${booking.userId}`);
                                 } catch (fcmErr) {
-                                        console.error("FCM Push VoIP client error:", fcmErr);
-                                    }
+                                    console.error("FCM Push VoIP client error:", fcmErr);
                                 }
                             }
                         }
