@@ -8,6 +8,7 @@ const Booking = require('../models/booking');
 const Room = require('../models/room'); 
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
+const { sendPushNotification } = require('../utils/firebase');
 
 let ioInstance = null;
 
@@ -55,6 +56,58 @@ const broadcastBookingUpdate = (req, booking) => {
             }
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
+
+        // FCM background push — targets native device token so sleeping phones wake up.
+        // We use setImmediate so the HTTP response is never blocked by the FCM round-trip.
+        setImmediate(async () => {
+            try {
+                const status = booking.status;
+                if (status === 'Trip Started') {
+                    await sendPushNotification(
+                        booking.userId,
+                        '🚗 Your Trip Has Started!',
+                        `Driver is on the way for ${booking.itemName}. Have a safe journey!`,
+                        { bookingId: booking._id.toString(), type: 'trip_started', click_action: '/dashboard' }
+                    );
+                } else if (status === 'Completed' || status === 'Completed & Disbursed') {
+                    await sendPushNotification(
+                        booking.userId,
+                        '✅ Trip Completed!',
+                        `Your trip for ${booking.itemName} has been completed. Thank you for riding with Airgo!`,
+                        { bookingId: booking._id.toString(), type: 'trip_completed', click_action: '/dashboard' }
+                    );
+                } else if (status === 'Cancelled') {
+                    // Notify client
+                    await sendPushNotification(
+                        booking.userId,
+                        '❌ Booking Cancelled',
+                        `Your booking for ${booking.itemName} has been cancelled.`,
+                        { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/dashboard' }
+                    );
+                    // Notify driver if assigned
+                    if (booking.driverId) {
+                        await sendPushNotification(
+                            booking.driverId,
+                            '❌ Trip Cancelled',
+                            `The booking for ${booking.itemName} was cancelled by the client.`,
+                            { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/driver' }
+                        );
+                    }
+                } else if (status === 'Paid - Escrow Secured' || status === 'Paid') {
+                    // Payment confirmed — notify driver to prepare for pickup
+                    if (booking.driverId) {
+                        await sendPushNotification(
+                            booking.driverId,
+                            '💰 Payment Secured in Escrow!',
+                            `Client has paid for ${booking.itemName}. Prepare for pickup!`,
+                            { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/driver' }
+                        );
+                    }
+                }
+            } catch (fcmErr) {
+                console.error('FCM broadcastBookingUpdate push error:', fcmErr.message);
+            }
+        });
     } catch (err) {
         console.error("Failed to broadcast websocket event:", err);
     }
@@ -216,6 +269,19 @@ const autoCancelPendingBookings = async () => {
                         io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
                     }
                     broadcastBookingUpdate(null, booking);
+
+                    // FCM background push on auto-cancellation (Pending Escrow expired)
+                    setImmediate(async () => {
+                        try {
+                            await sendPushNotification(
+                                booking.userId,
+                                '⏰ Booking Expired',
+                                `Your booking for ${booking.itemName} was auto-cancelled due to unpaid escrow. Please re-book to continue.`,
+                                { bookingId: booking._id.toString(), type: 'booking_expired', click_action: '/dashboard' }
+                            );
+                        } catch (e) { console.error('FCM auto-cancel push error:', e.message); }
+                    });
+
                     console.log(`❌ Auto-cancelled expired booking ${booking._id}`);
                 } catch (err) {
                     console.error(`Error auto-cancelling expired booking ${booking._id}:`, err);
@@ -289,6 +355,19 @@ const autoCancelUnpaidBids = async () => {
                         io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
                     }
                     broadcastBookingUpdate(null, booking);
+
+                    // FCM background push on auto-cancellation (unpaid bid)
+                    setImmediate(async () => {
+                        try {
+                            await sendPushNotification(
+                                booking.userId,
+                                '⏰ Booking Auto-Cancelled',
+                                `Your booking for ${booking.itemName} was cancelled because escrow payment was not completed in time.`,
+                                { bookingId: booking._id.toString(), type: 'booking_expired', click_action: '/dashboard' }
+                            );
+                        } catch (e) { console.error('FCM auto-cancel bid push error:', e.message); }
+                    });
+
                     console.log(`❌ Auto-cancelled unpaid booking ${booking._id}`);
                 } catch (err) {
                     console.error(`Error auto-cancelling unpaid booking ${booking._id}:`, err);
@@ -638,6 +717,31 @@ const confirmBookingPayment = async (bookingId, reference) => {
                 console.log(`📡 WebSocket: payment_received emitted to partner_${booking.partnerId} for booking ${booking._id}`);
             }
         }
+
+        // FCM background push — confirms payment to both parties even if app is sleeping
+        setImmediate(async () => {
+            try {
+                const priceNum = parseFloat((booking.totalPrice || '').replace(/[^0-9.-]+/g, '')) || 0;
+                // Notify client — payment confirmed
+                await sendPushNotification(
+                    booking.userId,
+                    '💳 Payment Confirmed!',
+                    `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
+                    { bookingId: booking._id.toString(), type: 'payment_confirmed', click_action: '/dashboard' }
+                );
+                // Notify driver — funds in escrow
+                if (booking.driverId) {
+                    await sendPushNotification(
+                        booking.driverId,
+                        '💰 Funds Secured in Escrow!',
+                        `Client payment for ${booking.itemName} is locked in escrow. Proceed to pickup!`,
+                        { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/driver' }
+                    );
+                }
+            } catch (fcmErr) {
+                console.error('FCM confirmBookingPayment push error:', fcmErr.message);
+            }
+        });
     }
     return booking;
 };

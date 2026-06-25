@@ -5,7 +5,7 @@ const User = require('../models/user');
 const Booking = require('../models/booking');
 const RideRequest = require('../models/rideRequest');
 const Car = require('../models/cars');
-const { messaging } = require('../utils/firebase');
+const { messaging, sendPushNotification } = require('../utils/firebase');
 
 // Helper to get authenticated user from authorization header
 async function getAuthUser(req) {
@@ -283,6 +283,19 @@ router.post('/:id/driver-offers', async (req, res) => {
             console.log(`📡 WebSocket: New driver bid broadcast to booking_${rideRequest._id}`);
         }
 
+        // FCM background push — wakes client if phone is asleep
+        setImmediate(async () => {
+            try {
+                const rawPrice = parseInt(String(sanitizedFare).replace(/[^0-9]/g, ''), 10);
+                await sendPushNotification(
+                    rideRequest.userId,
+                    '🚗 New Driver Bid Received!',
+                    `A driver offered ₦${rawPrice.toLocaleString()} for your ride. Open the app to review.`,
+                    { bookingId: rideRequest._id.toString(), type: 'new_driver_bid', click_action: '/dashboard' }
+                );
+            } catch (e) { console.error('FCM bid push error:', e.message); }
+        });
+
         res.status(200).json({ message: "Fare offer submitted successfully!", rideRequest });
     } catch (error) {
         console.error("Error submitting driver bid:", error);
@@ -372,7 +385,7 @@ router.post('/:id/accept', async (req, res) => {
         // 3. Broadcast WebSocket events
         const io = req.app.get('io');
         if (io) {
-            // Send booking_updated with status "Accepted" to redirect the client
+            // Broadcast Pending Escrow to client — driver accepted at offered price
             io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
                 _id: rideRequest._id.toString(),
                 status: 'Pending Escrow',
@@ -383,6 +396,19 @@ router.post('/:id/accept', async (req, res) => {
             io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
             console.log(`📡 WebSocket: RideRequest accepted and converted. Broadcasted notifications.`);
         }
+
+        // FCM background push to client — phone may be sleeping
+        setImmediate(async () => {
+            try {
+                const rawPrice = parseFloat((rideRequest.offeredPrice || '').replace(/[^0-9.-]+/g, '')) || 0;
+                await sendPushNotification(
+                    rideRequest.userId,
+                    '✅ Driver Accepted Your Ride!',
+                    `Your driver is on the way. Tap to complete escrow payment of ₦${rawPrice.toLocaleString()}.`,
+                    { bookingId: savedBooking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
+                );
+            } catch (e) { console.error('FCM accept push error:', e.message); }
+        });
 
         res.status(200).json({
             message: "Ride request accepted and booking created successfully!",
@@ -497,12 +523,25 @@ router.put('/:id/select-driver', async (req, res) => {
         await rideRequest.save();
 
         // 3. Broadcast WebSocket events
+        // ─────────────────────────────────────────────────────────────────────
+        // FIX: The emitted status must always reflect the REAL DB state so the
+        // UI renders the correct screens.
+        //
+        // • Direct select (no counter)  → status='Pending Escrow', offerStatus='Accepted'
+        //   Client sees the Paystack payment button immediately.
+        //
+        // • Counter-offer path          → status='Pending Escrow', offerStatus='Pending Partner'
+        //   Client is redirected to the dashboard where they await the driver's
+        //   Accept/Reject/Counter response. The Paystack button stays hidden
+        //   until offerStatus reaches 'Accepted'.
+        // ─────────────────────────────────────────────────────────────────────
         const io = req.app.get('io');
+        const broadcastOfferStatus = counterFare ? 'Pending Partner' : 'Accepted';
         if (io) {
             io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
                 _id: rideRequest._id.toString(),
-                status: 'Accepted',
-                offerStatus: 'Accepted',
+                status: 'Pending Escrow',
+                offerStatus: broadcastOfferStatus,
                 booking: savedBooking
             });
             if (savedBooking.partnerId) {
@@ -512,8 +551,33 @@ router.put('/:id/select-driver', async (req, res) => {
                 io.to(savedBooking.driverId).emit('booking_updated', savedBooking);
             }
             io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
-            console.log(`📡 WebSocket: Driver offer selected by client. Broadcasted notifications.`);
+            console.log(`📡 WebSocket: Driver offer selected by client. Status=${broadcastOfferStatus}. Broadcasted notifications.`);
         }
+
+        // FCM background push — wakes driver's sleeping device
+        setImmediate(async () => {
+            try {
+                if (counterFare) {
+                    // Client sent a counter-offer; notify driver to review it
+                    const rawCounter = parseInt(String(counterFare).replace(/[^0-9]/g, ''), 10);
+                    await sendPushNotification(
+                        driverId,
+                        '💬 Counter-Offer From Passenger!',
+                        `The passenger countered at ₦${rawCounter.toLocaleString()}. Open the app to accept, reject, or counter.`,
+                        { bookingId: savedBooking._id.toString(), type: 'client_counter', click_action: '/driver' }
+                    );
+                } else {
+                    // Client accepted the driver's price directly
+                    const rawPrice = parseFloat((rideRequest.offeredPrice || '').replace(/[^0-9.-]+/g, '')) || 0;
+                    await sendPushNotification(
+                        driverId,
+                        '🎉 Passenger Selected You!',
+                        `Your fare of ₦${rawPrice.toLocaleString()} was accepted. Awaiting escrow payment.`,
+                        { bookingId: savedBooking._id.toString(), type: 'driver_selected', click_action: '/driver' }
+                    );
+                }
+            } catch (e) { console.error('FCM select-driver push error:', e.message); }
+        });
 
         res.status(200).json({
             message: "Driver bid accepted and booking created successfully!",

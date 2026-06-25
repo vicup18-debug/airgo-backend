@@ -33,4 +33,44 @@ try {
     console.error("❌ Failed to initialize Firebase Admin SDK:", error);
 }
 
-module.exports = { messaging };
+/**
+ * sendPushNotification — Fire-and-forget FCM background data push.
+ *
+ * Looks up `userId` in MongoDB, reads their registered `fcmToken`, and sends
+ * a native device notification via Firebase Cloud Messaging. Designed to be
+ * called after any status change so sleeping/background devices are woken up
+ * by the native OS — independently of the WebSocket pipe.
+ *
+ * @param {string}  userId  — MongoDB User _id of the target recipient
+ * @param {string}  title   — Notification title
+ * @param {string}  body    — Notification body text
+ * @param {object}  [data]  — Optional key/value string pairs attached to the data payload
+ */
+const sendPushNotification = async (userId, title, body, data = {}) => {
+    if (!messaging || !userId) return;
+    try {
+        const User = require('../models/user');
+        const user = await User.findById(userId).select('fcmToken').lean();
+        if (!user || !user.fcmToken) return;
+
+        // Coerce all data values to strings — FCM requirement
+        const stringData = { click_action: '/dashboard', ...data };
+        Object.keys(stringData).forEach(k => {
+            stringData[k] = String(stringData[k]);
+        });
+
+        const payload = {
+            notification: { title, body },
+            data: stringData,
+            token: user.fcmToken
+        };
+
+        await messaging.send(payload);
+        console.log(`📡 FCM Push: Sent "${title}" to user ${userId}`);
+    } catch (err) {
+        // Never let FCM failures surface to callers — log and continue
+        console.error(`❌ FCM Push failed for user ${userId}:`, err.message);
+    }
+};
+
+module.exports = { messaging, sendPushNotification };
