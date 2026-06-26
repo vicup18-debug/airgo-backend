@@ -481,7 +481,14 @@ router.put('/:id/select-driver', async (req, res) => {
             isOffer = true;
             offerStatus = 'Pending Partner';
         } else {
+            // Direct accept — client accepted the driver's quoted fare.
+            // Set offerStatus = 'Accepted' in the DB so the dashboard's
+            // fetchMyBookings reads the correct state and shows the Paystack
+            // payment button immediately (previously left as 'None', which
+            // caused the Paystack button to stay hidden after re-fetch).
             grossPrice = selectedOffer.fare;
+            isOffer = true;
+            offerStatus = 'Accepted';
         }
         
         const commissionAmount = Math.round(grossPrice * 0.11);

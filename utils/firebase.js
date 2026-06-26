@@ -53,16 +53,35 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         const user = await User.findById(userId).select('fcmToken').lean();
         if (!user || !user.fcmToken) return;
 
-        // Coerce all data values to strings — FCM requirement
-        const stringData = { click_action: '/dashboard', ...data };
+        // IMPORTANT: Send as data-only (no 'notification' key).
+        // When a 'notification' key is present, FCM on Android delivers the
+        // message directly to the system tray and NEVER wakes the service
+        // worker — so onBackgroundMessage never fires and the lock-screen
+        // popup never shows. A pure data message always routes through the
+        // service worker, which calls showNotification() with full control
+        // over sound, vibration, and requireInteraction.
+        const stringData = {
+            click_action: '/dashboard',
+            ...data,
+            // Pass display fields as data so the SW can render the notification
+            title: String(title),
+            body: String(body)
+        };
+        // FCM requires every data value to be a string
         Object.keys(stringData).forEach(k => {
             stringData[k] = String(stringData[k]);
         });
 
         const payload = {
-            notification: { title, body },
+            // No 'notification' key — data-only so the service worker fires
             data: stringData,
-            token: user.fcmToken
+            token: user.fcmToken,
+            android: {
+                priority: 'HIGH'
+            },
+            apns: {
+                headers: { 'apns-priority': '10' }
+            }
         };
 
         await messaging.send(payload);
