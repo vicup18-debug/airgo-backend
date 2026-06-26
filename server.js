@@ -83,6 +83,7 @@ app.use('/api/chats', require('./routes/chats'));
 app.use('/api/coupons', require('./routes/coupons'));
 app.use('/api/ride-requests', require('./routes/rideRequest'));
 app.use('/api/driver', require('./routes/driver'));
+app.use('/api/user', require('./routes/user')); // Mobile FCM token registration
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));

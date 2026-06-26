@@ -45,7 +45,7 @@ router.put('/location', verifyToken, async (req, res) => {
     }
 });
 
-// 🟢 PUT: Register/Update FCM Push Notification Token
+// 🟢 PUT: Register/Update FCM Push Notification Token (Web — Bearer JWT auth)
 router.put('/fcm-token', verifyToken, async (req, res) => {
     try {
         const { fcmToken } = req.body;
