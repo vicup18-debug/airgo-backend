@@ -6,6 +6,7 @@ const Booking = require('../models/booking');
 const RideRequest = require('../models/rideRequest');
 const Car = require('../models/cars');
 const { messaging, sendPushNotification } = require('../utils/firebase');
+const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
 
 // Helper to get authenticated user from authorization header
 async function getAuthUser(req) {
@@ -43,6 +44,12 @@ router.post('/', async (req, res) => {
 
         if (!fromAddress || !toAddress || !checkIn || !offeredPrice) {
             return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn, offeredPrice)." });
+        }
+
+        const clientUserId = userId || authUser._id.toString();
+        const clientBlockReason = await getClientBidBlockReason(clientUserId);
+        if (clientBlockReason) {
+            return res.status(409).json({ message: clientBlockReason });
         }
 
         let parsedPickupCoords = undefined;
@@ -255,6 +262,12 @@ router.post('/:id/driver-offers', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
+        const driverBlockReason = await getDriverBidBlockReason(driverId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (driverBlockReason) {
+            return res.status(409).json({ message: driverBlockReason });
+        }
         // Look up vehicle assigned to the driver
         const car = await Car.findOne({ driverId });
         const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
@@ -325,6 +338,13 @@ router.post('/:id/accept', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
+        const driverBlockReason = await getDriverBidBlockReason(driverId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (driverBlockReason) {
+            return res.status(409).json({ message: driverBlockReason });
+        }
+
         // Look up assigned vehicle and owner
         const car = await Car.findOne({ driverId });
         const partnerId = car ? car.partnerId : driverId;
@@ -442,6 +462,13 @@ router.put('/:id/select-driver', async (req, res) => {
         const { driverId, counterFare } = req.body;
         if (!driverId) {
             return res.status(400).json({ message: "Driver ID is required." });
+        }
+
+        const clientBlockReason = await getClientBidBlockReason(rideRequest.userId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (clientBlockReason) {
+            return res.status(409).json({ message: clientBlockReason });
         }
 
         const selectedOffer = rideRequest.driverOffers.find(o => o.driverId === driverId);

@@ -9,6 +9,7 @@ const Room = require('../models/room');
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
 const { sendPushNotification } = require('../utils/firebase');
+const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
 
 let ioInstance = null;
 
@@ -1844,6 +1845,13 @@ router.post('/:id/driver-offers', async (req, res) => {
         }
 
         const driverId = authUser._id.toString();
+        const driverBlockReason = await getDriverBidBlockReason(driverId, {
+            excludeBookingId: booking._id.toString()
+        });
+        if (driverBlockReason) {
+            return res.status(409).json({ message: driverBlockReason });
+        }
+
         // Look up assigned vehicle details
         const car = await Car.findOne({ driverId });
         const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
@@ -1936,6 +1944,13 @@ router.put('/:id/select-driver', async (req, res) => {
         const { driverId, counterFare } = req.body;
         if (!driverId) {
             return res.status(400).json({ message: "Driver ID is required." });
+        }
+
+        const clientBlockReason = await getClientBidBlockReason(booking.userId, {
+            excludeBookingId: booking._id.toString()
+        });
+        if (clientBlockReason) {
+            return res.status(409).json({ message: clientBlockReason });
         }
 
         const selectedOffer = booking.driverOffers.find(o => o.driverId === driverId);
