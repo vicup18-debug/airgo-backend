@@ -62,6 +62,8 @@ const broadcastBookingUpdate = (req, booking) => {
         setImmediate(async () => {
             try {
                 const status = booking.status;
+                const offerStatus = booking.offerStatus;
+
                 if (status === 'Trip Started') {
                     await sendPushNotification(
                         booking.userId,
@@ -103,6 +105,30 @@ const broadcastBookingUpdate = (req, booking) => {
                             { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/driver' }
                         );
                     }
+                } else if (offerStatus === 'Accepted' && status === 'Pending Escrow') {
+                    // Driver accepted the client's counter-offer — notify the client to pay
+                    await sendPushNotification(
+                        booking.userId,
+                        '✅ Driver Accepted Your Offer!',
+                        `Your counter-offer for ${booking.itemName} was accepted. Tap to complete payment.`,
+                        { bookingId: booking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
+                    );
+                } else if (offerStatus === 'Rejected') {
+                    // Driver rejected the counter — notify the client
+                    await sendPushNotification(
+                        booking.userId,
+                        '❌ Counter-Offer Declined',
+                        `The driver declined your offer for ${booking.itemName}. Booking cancelled.`,
+                        { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/dashboard' }
+                    );
+                } else if (offerStatus === 'Pending Client') {
+                    // Driver countered back — notify the client to review
+                    await sendPushNotification(
+                        booking.userId,
+                        '💬 Driver Counter-Offer!',
+                        `The driver countered your offer on ${booking.itemName}. Tap to review.`,
+                        { bookingId: booking._id.toString(), type: 'client_counter', click_action: '/dashboard' }
+                    );
                 }
             } catch (fcmErr) {
                 console.error('FCM broadcastBookingUpdate push error:', fcmErr.message);
@@ -1933,8 +1959,12 @@ router.put('/:id/select-driver', async (req, res) => {
             booking.offeredPrice = sanitizedCounterFare.toLocaleString();
             booking.totalPrice = sanitizedCounterFare.toLocaleString();
         } else {
-            booking.isOffer = false;
-            booking.offerStatus = 'None';
+            // Direct accept — client accepted driver's quoted price.
+            // Must save isOffer=true and offerStatus='Accepted' so the Paystack
+            // button guard (!booking.isOffer || offerStatus==='Accepted') passes
+            // after fetchMyBookings re-reads from the DB.
+            booking.isOffer = true;
+            booking.offerStatus = 'Accepted';
             booking.status = 'Pending Escrow';
             booking.totalPrice = selectedOffer.fare.toLocaleString();
         }
