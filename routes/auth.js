@@ -670,4 +670,86 @@ router.post('/resolve-bank-account', async (req, res) => {
     }
 });
 
-module.exports = router;
+// ==========================================
+// 🗑️ USER SELF-SERVICE ACCOUNT DELETION
+// ==========================================
+// Required by Google Play Store & App Store policies.
+// Users who created an account must be able to delete it.
+// Accepts: userId + password confirmation for security.
+// Action: Soft-deletes the account (isDeleted: true) and scrubs
+//         all personal data fields from the record.
+router.delete('/account', async (req, res) => {
+    try {
+        const { userId, password } = req.body;
+
+        if (!userId) {
+            return res.status(400).json({ message: 'User ID is required.' });
+        }
+
+        const user = await User.findById(userId);
+        if (!user) {
+            return res.status(404).json({ message: 'Account not found.' });
+        }
+
+        // If the account has a password, require confirmation
+        if (user.password && password) {
+            const isMatch = await bcrypt.compare(password, user.password);
+            if (!isMatch) {
+                return res.status(401).json({ message: 'Incorrect password. Please try again.' });
+            }
+        } else if (user.password && !password) {
+            return res.status(400).json({ message: 'Password is required to delete your account.' });
+        }
+
+        // Soft-delete and scrub personal data
+        await User.findByIdAndUpdate(userId, {
+            isDeleted: true,
+            isActive: false,
+            // Anonymise personal data fields
+            name: 'Deleted User',
+            email: `deleted_${userId}@airgo.ng`,
+            password: '',
+            phoneNumber: '',
+            idNumber: '',
+            idDocumentUrl: '',
+            businessName: '',
+            businessAddress: '',
+            cacNumber: '',
+            cacCertificateUrl: '',
+            driversLicenseUrl: '',
+            bankName: '',
+            accountNumber: '',
+            accountName: '',
+            bankCode: '',
+            fcmToken: '',
+            verificationToken: undefined,
+            verificationTokenExpires: undefined,
+            resetPasswordToken: undefined,
+            resetPasswordExpires: undefined,
+        });
+
+        // Send a farewell email (fire and forget — don't block response)
+        const originalEmail = user.email;
+        sendMailWithPreview({
+            from: `"Airgo" <no-reply@airgo.ng>`,
+            to: originalEmail,
+            subject: 'Your Airgo Account Has Been Deleted',
+            html: `
+                <h3>Account Deletion Confirmed</h3>
+                <p>Hello ${user.name || 'Airgo User'},</p>
+                <p>We have successfully deleted your Airgo account as requested. Your personal data has been removed from our systems.</p>
+                <p>If you believe this was done in error or you change your mind within <strong>30 days</strong>, please contact us at <a href="mailto:support@airgo.ng">support@airgo.ng</a> and we may be able to recover your account.</p>
+                <p>Thank you for being part of the Airgo community.</p>
+                <p>— The Airgo Team</p>
+            `,
+            text: `Account Deletion Confirmed\n\nHello ${user.name || 'Airgo User'},\n\nWe have successfully deleted your Airgo account as requested.\n\nIf you believe this was done in error, please contact support@airgo.ng within 30 days.\n\nThank you for being part of the Airgo community.\n\n— The Airgo Team`
+        }).catch(err => console.error('Account deletion farewell email failed:', err.message));
+
+        res.status(200).json({ message: 'Your account has been successfully deleted.' });
+    } catch (error) {
+        console.error('Account deletion error:', error);
+        res.status(500).json({ message: 'Server error processing account deletion.', error: error.message });
+    }
+});
+
+module.exports = router;

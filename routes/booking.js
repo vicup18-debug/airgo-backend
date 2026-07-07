@@ -1002,7 +1002,40 @@ router.get('/user/:userId', async (req, res) => {
     }
 });
 
-// 🟢 3. POST: Create Booking, Check Inventory, Handle Escrow, & Send PDF
+// 🟢 LIGHTWEIGHT ACTIVE LOCK CHECK — called by mobile before enabling "Request Ride"
+// Returns { hasActiveLock: boolean, booking?: object } without downloading all past bookings.
+router.get('/user/:userId/active-lock', async (req, res) => {
+    try {
+        const requestedUserId = req.params.userId;
+
+        // Active means: car booking that is NOT yet completed or cancelled
+        const ACTIVE_STATUSES = [
+            'Pending Escrow',
+            'Accepted',
+            'Paid',
+            'Paid - Escrow Secured',
+            'Escrow Active',
+            'Trip Started',
+        ];
+
+        const activeBooking = await Booking.findOne({
+            userId:   requestedUserId,
+            itemType: 'car',
+            status:   { $in: ACTIVE_STATUSES },
+        }).select('_id status itemName createdAt').lean();
+
+        if (activeBooking) {
+            return res.status(200).json({ hasActiveLock: true, booking: activeBooking });
+        }
+
+        return res.status(200).json({ hasActiveLock: false });
+    } catch (error) {
+        console.error('Error checking active lock:', error);
+        res.status(500).json({ message: 'Error checking active lock' });
+    }
+});
+
+
 router.post('/', async (req, res) => {
     try {
         await autoCancelPendingBookings(); // Clean up expired bookings to free up inventory before allocation check
@@ -1273,9 +1306,8 @@ router.post('/', async (req, res) => {
             if (itemType === 'hotel') {
                 const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
-                const processingFeeDays = activeDays > 3 ? 2 : 1;
-                const feeRatio = (processingFeeDays * 0.11) / (activeDays + processingFeeDays * 0.11);
-                commissionAmount = Math.round(gross * feeRatio);
+                const rate = activeDays >= 3 ? 0.15 : 0.11;
+                commissionAmount = Math.round(gross * rate);
                 netPayout = gross - commissionAmount;
             } else if (itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
@@ -2311,9 +2343,8 @@ router.put('/:id', async (req, res) => {
             if (booking.itemType === 'hotel') {
                 const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
-                const processingFeeDays = activeDays > 3 ? 2 : 1;
-                const feeRatio = (processingFeeDays * 0.11) / (activeDays + processingFeeDays * 0.11);
-                commissionAmount = Math.round(gross * feeRatio);
+                const rate = activeDays >= 3 ? 0.15 : 0.11;
+                commissionAmount = Math.round(gross * rate);
                 netPayout = gross - commissionAmount;
             } else if (booking.itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
