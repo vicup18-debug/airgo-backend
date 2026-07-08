@@ -56,6 +56,7 @@ app.use(express.json({
     }
 }));
 const bookingRouter = require('./routes/booking');
+const rideRequestRouter = require('./routes/rideRequest');
 app.use('/api/bookings', bookingRouter);
 
 // ==========================================
@@ -69,6 +70,7 @@ const io = new Server(server, {
 });
 app.set('io', io);
 bookingRouter.setIo(io);
+rideRequestRouter.setIo(io);
 
 // ==========================================
 // 🛣️ ROUTE MOUNTING
@@ -81,7 +83,7 @@ app.use('/api/newsletter', require('./routes/newsletter'));
 app.use('/api/affiliates', require('./routes/affiliates'));
 app.use('/api/chats', require('./routes/chats'));
 app.use('/api/coupons', require('./routes/coupons'));
-app.use('/api/ride-requests', require('./routes/rideRequest'));
+app.use('/api/ride-requests', rideRequestRouter);
 app.use('/api/driver', require('./routes/driver'));
 app.use('/api/user', require('./routes/user')); // Mobile FCM token registration
 

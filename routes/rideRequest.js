@@ -8,6 +8,8 @@ const Car = require('../models/cars');
 const { messaging, sendPushNotification } = require('../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
 
+let ioInstance = null;
+
 // Helper to get authenticated user from authorization header
 async function getAuthUser(req) {
     try {
@@ -657,5 +659,41 @@ router.put('/:id/cancel', async (req, res) => {
         res.status(500).json({ message: "Server error cancelling ride request" });
     }
 });
+
+const autoCancelPendingRideRequests = async () => {
+    try {
+        const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
+        const expiredRequests = await RideRequest.find({
+            status: { $in: ['pending', 'Pending'] },
+            createdAt: { $lt: twentyMinutesAgo }
+        });
+
+        if (expiredRequests.length > 0) {
+            console.log(`⏰ Found ${expiredRequests.length} expired pending ride requests to auto-cancel.`);
+            for (let request of expiredRequests) {
+                try {
+                    request.status = 'cancelled';
+                    await request.save();
+                    
+                    if (ioInstance) {
+                        ioInstance.to('drivers_room').emit('booking_claimed', { bookingId: request._id.toString() });
+                    }
+
+                    console.log(`❌ Auto-cancelled expired ride request ${request._id}`);
+                } catch (err) {
+                    console.error(`Error auto-cancelling expired ride request ${request._id}:`, err);
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error running auto-cancellation for ride requests:", error);
+    }
+};
+
+setInterval(autoCancelPendingRideRequests, 60 * 1000);
+
+router.setIo = (io) => {
+    ioInstance = io;
+};
 
 module.exports = router;
