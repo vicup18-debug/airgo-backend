@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/user');
+const fs = require('fs');
+const path = require('path');
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -20,6 +22,7 @@ async function initMailer() {
             host: 'smtp.gmail.com',
             port: 587,
             secure: false,
+            family: 4, // Force IPv4 to prevent ENETUNREACH on IPv6
             auth: {
                 user: emailUser,
                 pass: emailPass
@@ -189,6 +192,36 @@ router.post('/register', async (req, res) => {
     }
 });
 
+// 🟢 RESEND VERIFICATION EMAIL
+router.post('/resend-verification', async (req, res) => {
+    try {
+        const { email } = req.body;
+        if (!email) return res.status(400).json({ message: "Email is required." });
+        
+        const user = await User.findOne({ email: email.trim().toLowerCase() });
+        if (!user) return res.status(404).json({ message: "User not found." });
+        if (user.isEmailVerified) return res.status(400).json({ message: "Email is already verified." });
+
+        const verificationToken = crypto.randomBytes(32).toString('hex');
+        user.verificationToken = verificationToken;
+        user.verificationTokenExpires = Date.now() + 24 * 3600000;
+        await user.save();
+
+        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
+        sendMailWithPreview({
+            from: `"Airgo Security" <${emailUser}>`,
+            to: user.email,
+            subject: 'Verify your Airgo Account',
+            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
+        });
+
+        res.status(200).json({ message: "Verification email sent successfully." });
+    } catch (error) {
+        res.status(500).json({ message: "Server error", error: error.message });
+    }
+});
+
 // 🟢 LOGIN AN EXISTING USER
 router.post('/login', async (req, res) => {
     try {
@@ -207,6 +240,11 @@ router.post('/login', async (req, res) => {
         const user = await User.findOne({ email: normalizedEmail });
         if (!user) return res.status(400).json({ message: "Invalid credentials" });
 
+        // 🟢 CHECK IF ACCOUNT IS LOCKED
+        if (user.lockUntil && user.lockUntil > Date.now()) {
+            return res.status(429).json({ message: "Too many failed attempts. Please try again in 15 minutes." });
+        }
+
         // 🟢 THE KILL SWITCH: Block deactivated users from logging in
         if (user.isActive === false) {
             return res.status(403).json({ message: "This account has been deactivated by Airgo. Please contact support." });
@@ -223,13 +261,27 @@ router.post('/login', async (req, res) => {
         }
         
         // 🟢 EMAIL VERIFICATION CHECK
-        if (!user.isEmailVerified && user.role !== 'admin') {
-            return res.status(403).json({ message: "Please verify your email address before logging in." });
+        if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true') {
+            if (!user.isEmailVerified && user.role !== 'admin') {
+                return res.status(403).json({ message: "Please verify your email address before logging in." });
+            }
         }
 
         // 2. Check if the password matches the scrambled password
         const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
+        if (!isMatch) {
+            user.loginAttempts = (user.loginAttempts || 0) + 1;
+            if (user.loginAttempts >= 5) {
+                user.lockUntil = Date.now() + 15 * 60 * 1000; // 15 mins
+            }
+            await user.save();
+            return res.status(400).json({ message: "Invalid credentials" });
+        }
+
+        // Reset login attempts on successful login
+        user.loginAttempts = 0;
+        user.lockUntil = undefined;
+        await user.save();
 
         // 3. Create a secure token (VIP Pass)
         const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
@@ -579,7 +631,7 @@ router.post('/support', async (req, res) => {
 // 🟢 UPDATE USER PROFILE DETAILS (Task 10)
 router.put('/profile/:id', async (req, res) => {
     try {
-        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city } = req.body;
+        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city, profileImage } = req.body;
         const user = await User.findById(req.params.id);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
@@ -620,6 +672,24 @@ router.put('/profile/:id', async (req, res) => {
         if (accountName !== undefined) user.accountName = accountName;
         if (bankCode !== undefined) user.bankCode = bankCode;
         if (city !== undefined) user.city = city;
+
+        // Handle profileImage base64 upload
+        if (profileImage && profileImage.startsWith('data:image/')) {
+            const matches = profileImage.match(/^data:image\/([A-Za-z-+\/]+);base64,(.+)$/);
+            if (matches && matches.length === 3) {
+                const extension = matches[1] === 'jpeg' ? 'jpg' : matches[1];
+                const imageBuffer = Buffer.from(matches[2], 'base64');
+                const fileName = `profile-${user._id}-${Date.now()}.${extension}`;
+                const uploadDir = path.join(__dirname, '../public/images');
+                
+                if (!fs.existsSync(uploadDir)) {
+                    fs.mkdirSync(uploadDir, { recursive: true });
+                }
+                
+                fs.writeFileSync(path.join(uploadDir, fileName), imageBuffer);
+                user.profileImageUrl = `/images/${fileName}`;
+            }
+        }
 
         await user.save();
 

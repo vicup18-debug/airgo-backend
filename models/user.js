@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
     },
 
     phoneNumber: { type: String },
+    profileImageUrl: { type: String, default: '' },
 
     // 🟢 CLIENT VERIFICATION
     idNumber: String,
@@ -55,6 +56,10 @@ const userSchema = new mongoose.Schema({
     resetPasswordToken: { type: String },
     resetPasswordExpires: { type: Date },
     isDeleted: { type: Boolean, default: false },
+
+    // 🟢 RATE LIMITING / SECURITY
+    loginAttempts: { type: Number, default: 0 },
+    lockUntil: { type: Date },
 
     // 🟢 LOCATION & REAL-TIME TELEMETRY
     currentLocation: {

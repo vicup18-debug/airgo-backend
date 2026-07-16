@@ -1220,59 +1220,64 @@ router.post('/', async (req, res) => {
             }
             await selectedRoom.save();
         } else if (itemType === 'car') {
-            const selectedCar = await Car.findById(itemId);
-            if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
+            if (itemId !== 'airgo_direct') {
+                const selectedCar = await Car.findById(itemId);
+                if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
 
-            vehicleNumber = selectedCar.vehicleNumber || '';
+                vehicleNumber = selectedCar.vehicleNumber || '';
 
-            const rawPrice = typeof selectedCar.price === 'string'
-                ? parseInt(selectedCar.price.replace(/\D/g, ''))
-                : selectedCar.price || 0;
-            const discount = selectedCar.discountPercentage || 0;
-            const discountedRate = Math.round(rawPrice * (1 - discount / 100));
-            
-            // Premium car pricing system calculation
-            const selectedTravelScope = travelScope || 'Intra-City';
-            
-            let dailyExtra = 0;
-            if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
-            
-            computedPrice = (discountedRate + dailyExtra) * activeDays;
+                const rawPrice = typeof selectedCar.price === 'string'
+                    ? parseInt(selectedCar.price.replace(/\D/g, ''))
+                    : selectedCar.price || 0;
+                const discount = selectedCar.discountPercentage || 0;
+                const discountedRate = Math.round(rawPrice * (1 - discount / 100));
+                
+                // Premium car pricing system calculation
+                const selectedTravelScope = travelScope || 'Intra-City';
+                
+                let dailyExtra = 0;
+                if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
+                
+                computedPrice = (discountedRate + dailyExtra) * activeDays;
 
-            const startStr = checkIn.split('T')[0];
-            const endStr = checkOut.split('T')[0];
-            let d = new Date(startStr + 'T00:00:00.000Z');
-            const endD = new Date(endStr + 'T00:00:00.000Z');
-            let requestedDates = [];
+                const startStr = checkIn.split('T')[0];
+                const endStr = checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
+                let requestedDates = [];
 
-            while (d < endD) {
-                requestedDates.push(d.toISOString().split('T')[0]);
-                d.setUTCDate(d.getUTCDate() + 1);
-            }
-
-            // ATOMIC CHECK: Verify car allocation state day-by-day
-            for (let day of requestedDates) {
-                const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
-                const currentBookedCount = dayMatch ? dayMatch.count : 0;
-
-                if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
-                    return res.status(400).json({
-                        message: `Overbooking alert: The vehicle ${selectedCar.name} is completely booked on ${day}.`
-                    });
+                while (d < endD) {
+                    requestedDates.push(d.toISOString().split('T')[0]);
+                    d.setUTCDate(d.getUTCDate() + 1);
                 }
-            }
 
-            // UPDATE MATRIX: Increment the daily tracking!
-            if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
-            for (let day of requestedDates) {
-                const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
-                if (dayIndex > -1) {
-                    selectedCar.bookedDates[dayIndex].count += 1;
-                } else {
-                    selectedCar.bookedDates.push({ date: day, count: 1 });
+                // ATOMIC CHECK: Verify car allocation state day-by-day
+                for (let day of requestedDates) {
+                    const dayMatch = selectedCar.bookedDates ? selectedCar.bookedDates.find(b => b.date === day) : null;
+                    const currentBookedCount = dayMatch ? dayMatch.count : 0;
+
+                    if (currentBookedCount >= (selectedCar.totalAllocated || 1)) {
+                        return res.status(400).json({
+                            message: `Overbooking alert: The vehicle ${selectedCar.name} is completely booked on ${day}.`
+                        });
+                    }
                 }
+
+                // UPDATE MATRIX: Increment the daily tracking!
+                if (!selectedCar.bookedDates) selectedCar.bookedDates = [];
+                for (let day of requestedDates) {
+                    const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedCar.bookedDates[dayIndex].count += 1;
+                    } else {
+                        selectedCar.bookedDates.push({ date: day, count: 1 });
+                    }
+                }
+                await selectedCar.save();
+            } else {
+                // Direct taxi escrow, rely on client's computed price
+                computedPrice = parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
             }
-            await selectedCar.save();
         }
 
         let gross;

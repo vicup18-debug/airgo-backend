@@ -1,4 +1,5 @@
-const admin = require('firebase-admin');
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
 let messaging = null;
 
 try {
@@ -21,10 +22,10 @@ try {
     }
 
     if (serviceAccount) {
-        admin.initializeApp({
-            credential: admin.credential.cert(serviceAccount)
+        const app = initializeApp({
+            credential: cert(serviceAccount)
         });
-        messaging = admin.messaging();
+        messaging = getMessaging(app);
         console.log("🔥 Firebase Admin SDK Initialized Successfully.");
     } else {
         console.warn("⚠️ Firebase Admin credentials missing. Push notifications are disabled.");
@@ -53,17 +54,11 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         const user = await User.findById(userId).select('fcmToken').lean();
         if (!user || !user.fcmToken) return;
 
-        // IMPORTANT: Send as data-only (no 'notification' key).
-        // When a 'notification' key is present, FCM on Android delivers the
-        // message directly to the system tray and NEVER wakes the service
-        // worker — so onBackgroundMessage never fires and the lock-screen
-        // popup never shows. A pure data message always routes through the
-        // service worker, which calls showNotification() with full control
-        // over sound, vibration, and requireInteraction.
+        // We now include the 'notification' key so mobile apps (iOS/Android) 
+        // natively wake up and play sounds even when killed or sleeping.
         const stringData = {
             click_action: '/dashboard',
             ...data,
-            // Pass display fields as data so the SW can render the notification
             title: String(title),
             body: String(body)
         };
@@ -73,14 +68,26 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         });
 
         const payload = {
-            // No 'notification' key — data-only so the service worker fires
+            notification: {
+                title: String(title),
+                body: String(body)
+            },
             data: stringData,
             token: user.fcmToken,
             android: {
-                priority: 'HIGH'
+                priority: 'HIGH',
+                notification: {
+                    sound: 'default',
+                    channelId: 'airgo-alerts'
+                }
             },
             apns: {
-                headers: { 'apns-priority': '10' }
+                headers: { 'apns-priority': '10' },
+                payload: {
+                    aps: {
+                        sound: 'default'
+                    }
+                }
             }
         };
 

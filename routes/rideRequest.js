@@ -160,7 +160,23 @@ router.post('/', async (req, res) => {
                             },
                             data: {
                                 bookingId: savedRequest._id.toString(),
-                                click_action: '/driver'
+                                click_action: '/driver',
+                                type: 'ride_request'
+                            },
+                            android: {
+                                priority: 'high',
+                                notification: {
+                                    sound: 'default',
+                                    channelId: 'airgo-alerts'
+                                }
+                            },
+                            apns: {
+                                headers: { 'apns-priority': '10' },
+                                payload: {
+                                    aps: {
+                                        sound: 'default'
+                                    }
+                                }
                             },
                             tokens: tokens
                         };
