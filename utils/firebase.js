@@ -78,7 +78,7 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
                 priority: 'HIGH',
                 notification: {
                     sound: 'default',
-                    channelId: 'airgo-alerts'
+                    channelId: 'airgo-urgent-alerts'
                 }
             },
             apns: {

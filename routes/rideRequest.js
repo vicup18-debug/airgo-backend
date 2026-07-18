@@ -167,7 +167,7 @@ router.post('/', async (req, res) => {
                                 priority: 'high',
                                 notification: {
                                     sound: 'default',
-                                    channelId: 'airgo-alerts'
+                                    channelId: 'airgo-urgent-alerts'
                                 }
                             },
                             apns: {
