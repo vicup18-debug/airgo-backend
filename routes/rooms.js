@@ -9,7 +9,7 @@ router.get('/', async (req, res) => {
         const inactivePartners = await User.find({ role: 'partner', $or: [{ isDeleted: true }, { isActive: false }] }, '_id');
         const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
-        const rooms = await Room.find({ partnerId: { $nin: inactivePartnerIds } }).lean();
+        const rooms = await Room.find({ partnerId: { $nin: inactivePartnerIds }, isApproved: true }).lean();
         
         // Lookup partner accounts to map partnerType
         const partnerIds = [...new Set(rooms.map(r => r.partnerId))];
@@ -157,7 +157,43 @@ router.put('/:id', async (req, res) => {
     }
 });
 
-// 🟢 6. DELETE A ROOM CATEGORY (Superadmin cleanup)
+// 🟢 GET UNAPPROVED ROOMS (Superadmin Dashboard)
+router.get('/unapproved/all', async (req, res) => {
+    try {
+        const rooms = await Room.find({ isApproved: false }).lean();
+        
+        // Lookup partner accounts to map partnerType
+        const User = require('../models/user');
+        const partnerIds = [...new Set(rooms.map(r => r.partnerId))];
+        const partners = await User.find({ _id: { $in: partnerIds } }, '_id partnerType');
+        
+        const partnerTypeMap = {};
+        partners.forEach(p => {
+            partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
+        });
+
+        const roomsWithPartnerType = rooms.map(r => ({
+            ...r,
+            partnerType: partnerTypeMap[r.partnerId.toString()] || 'hotel'
+        }));
+
+        res.status(200).json(roomsWithPartnerType);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching unapproved rooms", error: error.message });
+    }
+});
+
+// 🟢 APPROVE A ROOM CATEGORY (Superadmin Dashboard)
+router.put('/:id/approve', async (req, res) => {
+    try {
+        const updatedRoom = await Room.findByIdAndUpdate(req.params.id, { isApproved: true }, { new: true });
+        res.status(200).json({ message: "Room category approved!", room: updatedRoom });
+    } catch (error) {
+        res.status(500).json({ message: "Error approving room", error: error.message });
+    }
+});
+
+// 🟢 6. DELETE A ROOM CATEGORY (Superadmin cleanup & Rejection)
 router.delete('/:id', async (req, res) => {
     try {
         await Room.findByIdAndDelete(req.params.id);

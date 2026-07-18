@@ -24,7 +24,8 @@ const roomSchema = new mongoose.Schema({
     bookedDates: [{
         date: { type: String }, // Format: "YYYY-MM-DD"
         count: { type: Number, default: 1 } // Increments per booking on this day
-    }]
+    }],
+    isApproved: { type: Boolean, default: false } // 🟢 NEW: Superadmin approval status
 }, { timestamps: true });
 
 roomSchema.pre('save', function() {

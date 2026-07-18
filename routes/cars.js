@@ -41,6 +41,7 @@ router.get('/', async (req, res) => {
         if (isAdminOrPartner) {
             cars = await Car.find(query).sort({ createdAt: -1 });
         } else {
+            query.isApproved = true;
             cars = await Car.find(query).select('-netPrice').sort({ createdAt: -1 });
         }
         res.status(200).json(cars);
@@ -133,6 +134,26 @@ router.post('/', async (req, res) => {
         res.status(201).json(savedCar);
     } catch (err) {
         res.status(400).json({ error: err.message });
+    }
+});
+
+// 🟢 GET UNAPPROVED CARS (Superadmin Dashboard)
+router.get('/unapproved/all', async (req, res) => {
+    try {
+        const cars = await Car.find({ isApproved: false }).lean();
+        res.status(200).json(cars);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching unapproved cars", error: error.message });
+    }
+});
+
+// 🟢 APPROVE A CAR (Superadmin Dashboard)
+router.put('/:id/approve', async (req, res) => {
+    try {
+        const updatedCar = await Car.findByIdAndUpdate(req.params.id, { isApproved: true }, { new: true });
+        res.status(200).json({ message: "Car approved!", car: updatedCar });
+    } catch (error) {
+        res.status(500).json({ message: "Error approving car", error: error.message });
     }
 });
 

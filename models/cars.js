@@ -28,7 +28,8 @@ const carSchema = new mongoose.Schema({
     bookedDates: [{
         date: { type: String }, // Format: "YYYY-MM-DD"
         count: { type: Number, default: 1 }
-    }]
+    }],
+    isApproved: { type: Boolean, default: false } // 🟢 NEW: Superadmin approval status
 }, { timestamps: true });
 
 carSchema.pre('save', async function() {

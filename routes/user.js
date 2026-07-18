@@ -39,4 +39,60 @@ router.put('/fcm-token', async (req, res) => {
     }
 });
 
+// 🟢 NEW: Partner Stats Endpoint
+router.get('/partner/stats/:userId', async (req, res) => {
+    try {
+        const { userId } = req.params;
+        const user = await User.findById(userId);
+        if (!user) return res.status(404).json({ error: 'User not found' });
+
+        const isCarPartner = user.partnerType === 'car' || user.partnerType === 'shuttle' || user.partnerType === 'airport-shuttle';
+
+        let activeItems = 0;
+        if (isCarPartner) {
+            const Car = require('../models/cars');
+            activeItems = await Car.countDocuments({ partnerId: userId, isApproved: true });
+        } else {
+            const Room = require('../models/room');
+            activeItems = await Room.countDocuments({ partnerId: userId, isApproved: true });
+        }
+
+        const Booking = require('../models/booking');
+        
+        // Bookings Today
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+        const endOfDay = new Date();
+        endOfDay.setHours(23, 59, 59, 999);
+
+        const bookingsToday = await Booking.countDocuments({
+            partnerId: userId,
+            createdAt: { $gte: startOfDay, $lte: endOfDay }
+        });
+
+        // Total Revenue (Past 7 Days approx or all time? User asked for Revenue (Last 7 Days) in the UI originally. Let's do 7 days)
+        const sevenDaysAgo = new Date();
+        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+        
+        const recentBookings = await Booking.find({
+            partnerId: userId,
+            createdAt: { $gte: sevenDaysAgo }
+        });
+
+        const totalRevenue = recentBookings.reduce((sum, booking) => {
+            return sum + (booking.netPayout || 0);
+        }, 0);
+
+        res.status(200).json({
+            activeItems,
+            bookingsToday,
+            totalRevenue,
+            partnerType: user.partnerType || 'hotel'
+        });
+    } catch (error) {
+        console.error('Error fetching partner stats:', error);
+        res.status(500).json({ error: 'Server error fetching stats.' });
+    }
+});
+
 module.exports = router;
