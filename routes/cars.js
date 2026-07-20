@@ -75,13 +75,13 @@ async function handleDriverAssignment(body, carData) {
                 role: 'driver',
                 isEmailVerified: true,
                 isActive: true,
-                isApproved: true
+                isApproved: false
             });
             await driverUser.save();
         } else {
             driverUser.role = 'driver';
             driverUser.isActive = true;
-            driverUser.isApproved = true;
+            driverUser.isApproved = false;
             if (body.driverPassword) {
                 const salt = await bcrypt.genSalt(10);
                 driverUser.password = await bcrypt.hash(body.driverPassword, salt);

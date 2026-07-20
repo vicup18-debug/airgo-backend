@@ -255,9 +255,9 @@ router.post('/login', async (req, res) => {
             return res.status(403).json({ message: "This account has been deleted. Please contact support." });
         }
 
-        // Block unapproved partners from logging in
-        if (user.role === 'partner' && user.isApproved === false) {
-            return res.status(403).json({ message: "Your partner registration is pending approval by the Superadmin. You will receive an email once approved." });
+        // Block unapproved partners and drivers from logging in
+        if ((user.role === 'partner' || user.role === 'driver') && user.isApproved === false) {
+            return res.status(403).json({ message: `Your ${user.role} account is pending approval by the Superadmin. You will receive an email once approved.` });
         }
         
         // 🟢 EMAIL VERIFICATION CHECK
@@ -335,17 +335,17 @@ router.put('/approve-partner/:id', async (req, res) => {
             sendMailWithPreview({
                 from: `"Airgo Concierge" <no-reply@airgo.ng>`,
                 to: partner.email,
-                subject: 'Airgo Partner Application Approved!',
+                subject: `Airgo ${partner.role === 'driver' ? 'Driver' : 'Partner'} Application Approved!`,
                 html: `
-                    <h3>Hello ${partner.name || 'Partner'},</h3>
-                    <p>We are excited to inform you that your registration as an Airgo partner has been officially approved!</p>
-                    <p>You can now log in to your partner dashboard to list your properties/vehicles and manage reservations.</p>
+                    <h3>Hello ${partner.name || (partner.role === 'driver' ? 'Driver' : 'Partner')},</h3>
+                    <p>We are excited to inform you that your registration as an Airgo ${partner.role === 'driver' ? 'driver' : 'partner'} has been officially approved!</p>
+                    <p>You can now log in to your ${partner.role === 'driver' ? 'driver' : 'partner'} dashboard to ${partner.role === 'driver' ? 'manage your assigned rides' : 'list your properties/vehicles and manage reservations'}.</p>
                     <p>Login URL: <a href="https://airgo.ng/login">https://airgo.ng/login</a></p>
                     <br>
                     <p>Thank you for partnering with Airgo!</p>
                     <p>Best regards,<br>Airgo Operations Team</p>
                 `,
-                text: `Hello ${partner.name || 'Partner'},\n\nWe are excited to inform you that your registration as an Airgo partner has been officially approved!\n\nYou can now log in to your partner dashboard to list your properties/vehicles and manage reservations.\n\nLogin URL: https://airgo.ng/login\n\nThank you for partnering with Airgo!\n\nBest regards,\nAirgo Operations Team`
+                text: `Hello ${partner.name || (partner.role === 'driver' ? 'Driver' : 'Partner')},\n\nWe are excited to inform you that your registration as an Airgo ${partner.role === 'driver' ? 'driver' : 'partner'} has been officially approved!\n\nYou can now log in to your ${partner.role === 'driver' ? 'driver' : 'partner'} dashboard to ${partner.role === 'driver' ? 'manage your assigned rides' : 'list your properties/vehicles and manage reservations'}.\n\nLogin URL: https://airgo.ng/login\n\nThank you for partnering with Airgo!\n\nBest regards,\nAirgo Operations Team`
             }).catch(emailErr => {
                 console.error("❌ Failed to send partner approval email:", emailErr.message);
             });
