@@ -307,11 +307,11 @@ router.post('/login', async (req, res) => {
 // 🛡️ SUPERADMIN ONLY ROUTES
 // ==========================================
 
-// 🟢 GET ALL PARTNERS (For Superadmin Dashboard)
+// 🟢 GET ALL PARTNERS & DRIVERS (For Superadmin Dashboard)
 router.get('/partners', async (req, res) => {
     try {
-        // Fetches only partners, hides passwords, sorts newest first
-        const partners = await User.find({ role: 'partner' }).select('-password').sort({ createdAt: -1 });
+        // Fetches partners AND drivers, hides passwords, sorts newest first
+        const partners = await User.find({ role: { $in: ['partner', 'driver'] } }).select('-password').sort({ createdAt: -1 });
         res.status(200).json(partners);
     } catch (error) {
         res.status(500).json({ error: error.message });
