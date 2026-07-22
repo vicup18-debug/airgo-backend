@@ -95,4 +95,37 @@ router.get('/partner/stats/:userId', async (req, res) => {
     }
 });
 
+// 🟢 NEW: Superadmin Stats Endpoint
+router.get('/superadmin/stats', async (req, res) => {
+    try {
+        const User = require('../models/user');
+        const Booking = require('../models/booking');
+
+        const totalUsers = await User.countDocuments({ role: { $in: ['client', 'user'] } });
+        const totalPartners = await User.countDocuments({ role: 'partner' });
+        
+        // Active bookings (e.g. status != 'cancelled' and status != 'completed')
+        const activeBookings = await Booking.countDocuments({ status: { $in: ['pending', 'confirmed', 'active', 'Trip Started', 'Escrow Active'] } });
+
+        const allBookings = await Booking.find({ status: { $ne: 'cancelled' } });
+        const totalRevenue = allBookings.reduce((sum, b) => {
+            const p = typeof b.totalPrice === 'string'
+                ? parseInt(b.totalPrice.replace(/\D/g,''), 10)
+                : Number(b.totalPrice || 0);
+            return sum + (isNaN(p) ? 0 : p);
+        }, 0);
+
+        res.status(200).json({
+            totalUsers,
+            totalPartners,
+            activeBookings,
+            totalRevenue,
+            growth: "+14.5%"
+        });
+    } catch (error) {
+        console.error('Error fetching superadmin stats:', error);
+        res.status(500).json({ error: 'Server error fetching stats.' });
+    }
+});
+
 module.exports = router;

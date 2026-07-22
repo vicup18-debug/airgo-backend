@@ -51,7 +51,7 @@ router.get('/', async (req, res) => {
 });
 
 // Helper to handle driver creation/update
-async function handleDriverAssignment(body, carData) {
+async function handleDriverAssignment(body, carData, partnerId = '') {
     if (body.driverEmail === '') {
         carData.driverId = '';
         carData.driverName = '';
@@ -75,7 +75,8 @@ async function handleDriverAssignment(body, carData) {
                 role: 'driver',
                 isEmailVerified: true,
                 isActive: true,
-                isApproved: false
+                isApproved: false,
+                partnerId: partnerId || ''
             });
             await driverUser.save();
         } else {
@@ -88,6 +89,7 @@ async function handleDriverAssignment(body, carData) {
             }
             if (body.driverName) driverUser.name = body.driverName;
             if (body.driverPhone) driverUser.phoneNumber = body.driverPhone;
+            if (partnerId && !driverUser.partnerId) driverUser.partnerId = partnerId;
             await driverUser.save();
         }
         carData.driverId = driverUser._id.toString();
@@ -127,7 +129,7 @@ router.post('/', async (req, res) => {
         }
 
         // Intercept driver details and create/update User profile
-        await handleDriverAssignment(req.body, carData);
+        await handleDriverAssignment(req.body, carData, carData.partnerId);
 
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -216,7 +218,9 @@ router.put('/:id', async (req, res) => {
 
         // Intercept driver details update
         if (req.body.driverEmail !== undefined) {
-            await handleDriverAssignment(req.body, updates);
+            const currentCar = await Car.findById(req.params.id);
+            const partnerId = currentCar ? currentCar.partnerId : '';
+            await handleDriverAssignment(req.body, updates, partnerId);
         } else {
             if (req.body.driverName !== undefined) updates.driverName = req.body.driverName;
             if (req.body.driverPhone !== undefined) updates.driverPhone = req.body.driverPhone;

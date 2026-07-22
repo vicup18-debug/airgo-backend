@@ -37,6 +37,11 @@ const userSchema = new mongoose.Schema({
         default: 'none'
     },
 
+    partnerId: { 
+        type: String, 
+        default: '' 
+    },
+
     isActive: {
         type: Boolean,
         default: true

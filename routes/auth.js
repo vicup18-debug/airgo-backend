@@ -108,7 +108,7 @@ router.post('/register', async (req, res) => {
             businessName, partnerType, businessAddress,
             idNumber, idDocumentUrl,
             cacNumber, cacCertificateUrl, driversLicenseUrl,
-            bankName, accountNumber, accountName, bankCode
+            bankName, accountNumber, accountName, bankCode, partnerId
         } = req.body;
 
         if (!email) {
@@ -172,7 +172,8 @@ router.post('/register', async (req, res) => {
             bankName: bankName || '',
             accountNumber: accountNumber || '',
             accountName: accountName || '',
-            bankCode: bankCode || ''
+            bankCode: bankCode || '',
+            partnerId: partnerId || ''
         });
         await user.save();
 
