@@ -12,7 +12,17 @@ router.get('/', async (req, res) => {
         const hotels = await Hotel.find({ 
             availableRooms: { $gt: 0 },
             partnerId: { $nin: inactivePartnerIds }
-        }).sort({ createdAt: -1 });
+        }).sort({ createdAt: -1 }).lean();
+
+        // 🟢 FIX FOR BUG 1: Map the actual room name instead of generic hotel name
+        const Room = require('../models/room');
+        for (let hotel of hotels) {
+            const firstRoom = await Room.findOne({ hotelName: hotel.name, partnerId: hotel.partnerId, isApproved: true }).lean();
+            if (firstRoom && firstRoom.name) {
+                hotel.name = firstRoom.name; // Display 'Deluxe Room' instead of generic 'Premium Hotel'
+            }
+        }
+
         res.status(200).json(hotels);
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -27,6 +37,24 @@ router.post('/', async (req, res) => {
         res.status(201).json(savedHotel);
     } catch (err) {
         res.status(400).json({ error: err.message });
+    }
+});
+
+// GET a single hotel and its approved rooms
+router.get('/:id', async (req, res) => {
+    try {
+        const hotel = await Hotel.findById(req.params.id).lean();
+        if (!hotel) {
+            return res.status(404).json({ message: 'Hotel not found' });
+        }
+        
+        const Room = require('../models/room');
+        const rooms = await Room.find({ hotelName: hotel.name, partnerId: hotel.partnerId }).lean();
+        
+        hotel.rooms = rooms;
+        res.status(200).json(hotel);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
