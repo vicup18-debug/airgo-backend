@@ -254,7 +254,14 @@ io.on('connection', (socket) => {
                                                 type: 'incoming_call',
                                                 click_action: '/driver'
                                             },
-                                            token: driverUser.fcmToken
+                                            token: driverUser.fcmToken,
+                                            android: {
+                                                priority: 'HIGH',
+                                                notification: {
+                                                    sound: 'default',
+                                                    channelId: 'airgo-urgent-alerts'
+                                                }
+                                            }
                                         };
                                         await messaging.send(payload);
                                         console.log(`📡 FCM Push VoIP: Sent incoming call alert to driver ${booking.driverId}`);
@@ -291,7 +298,14 @@ io.on('connection', (socket) => {
                                             type: 'incoming_call',
                                             click_action: '/dashboard'
                                         },
-                                        token: clientUser.fcmToken
+                                        token: clientUser.fcmToken,
+                                        android: {
+                                            priority: 'HIGH',
+                                            notification: {
+                                                sound: 'default',
+                                                channelId: 'airgo-urgent-alerts'
+                                            }
+                                        }
                                     };
                                     await messaging.send(payload);
                                     console.log(`📡 FCM Push VoIP: Sent incoming call alert to client ${booking.userId}`);
