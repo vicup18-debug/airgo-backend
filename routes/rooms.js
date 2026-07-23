@@ -37,31 +37,32 @@ router.post('/', async (req, res) => {
         const { partnerId, hotelName, hotelAddress, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
         // Commented out standard 10% platform markup/commission: Math.round(Number(netPrice) * 1.10)
         const calculatedPricePerNight = Number(netPrice);
+        const finalHotelName = hotelName || 'Premium Hotel';
 
         const newRoom = new Room({
             partnerId,
-            hotelName,
+            hotelName: finalHotelName,
             hotelAddress,
-            name,
+            name: name || 'Premium Room',
             netPrice: Number(netPrice),
             pricePerNight: calculatedPricePerNight,
             markupPercentage: 0,
-            totalAllocated: Number(totalAllocated),
+            totalAllocated: Number(totalAllocated) || 1,
             amenities,
             description,
-            image,
-            images,
-            previewImage
+            image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
+            images: images && images.length > 0 && images[0] !== '' ? images : ['https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80'],
+            previewImage: previewImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80'
         });
 
         const savedRoom = await newRoom.save();
 
         // 🟢 AUTO-CREATE HOTEL IF IT DOES NOT EXIST
         const Hotel = require('../models/hotel');
-        const existingHotel = await Hotel.findOne({ name: hotelName, partnerId });
+        const existingHotel = await Hotel.findOne({ name: finalHotelName, partnerId });
         if (!existingHotel) {
             const newHotel = new Hotel({
-                name: hotelName,
+                name: finalHotelName,
                 location: hotelAddress || 'Nigeria',
                 pricePerNight: calculatedPricePerNight,
                 image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
