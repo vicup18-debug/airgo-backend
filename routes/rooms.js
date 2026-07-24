@@ -95,7 +95,8 @@ router.post('/', async (req, res) => {
                 description: description || '',
                 amenities: amenities || '',
                 availableRooms: Number(totalAllocated) || 1,
-                partnerId: partnerId
+                partnerId: partnerId,
+                isApproved: false
             });
             await newHotel.save();
         } else {
@@ -214,6 +215,16 @@ router.get('/unapproved/all', async (req, res) => {
 router.put('/:id/approve', async (req, res) => {
     try {
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, { isApproved: true }, { new: true });
+        
+        // Approve the parent hotel as well if it's not already
+        if (updatedRoom) {
+            const Hotel = require('../models/hotel');
+            await Hotel.findOneAndUpdate(
+                { name: updatedRoom.hotelName, partnerId: updatedRoom.partnerId },
+                { isApproved: true }
+            );
+        }
+        
         res.status(200).json({ message: "Room category approved!", room: updatedRoom });
     } catch (error) {
         res.status(500).json({ message: "Error approving room", error: error.message });

@@ -9,9 +9,13 @@ router.get('/', async (req, res) => {
         const inactivePartners = await User.find({ role: 'partner', $or: [{ isDeleted: true }, { isActive: false }] }, '_id');
         const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
+        // One-time migration to ensure existing live hotels are visible
+        await Hotel.updateMany({ isApproved: { $exists: false } }, { $set: { isApproved: true } });
+
         const hotels = await Hotel.find({ 
             availableRooms: { $gt: 0 },
-            partnerId: { $nin: inactivePartnerIds }
+            partnerId: { $nin: inactivePartnerIds },
+            isApproved: true
         }).sort({ createdAt: -1 }).lean();
 
         // 🟢 FIX FOR BUG 1: Map the actual room name instead of generic hotel name
