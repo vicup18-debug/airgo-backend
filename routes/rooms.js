@@ -31,6 +31,32 @@ router.get('/', async (req, res) => {
     }
 });
 
+// 🟢 1.5 GET ALL ROOMS GLOBALLY (Admin Dashboard)
+router.get('/all-admin', async (req, res) => {
+    try {
+        const rooms = await Room.find().lean();
+        const User = require('../models/user');
+        
+        // Lookup partner accounts to map partnerType
+        const partnerIds = [...new Set(rooms.map(r => r.partnerId))];
+        const partners = await User.find({ _id: { $in: partnerIds } }, '_id partnerType');
+        
+        const partnerTypeMap = {};
+        partners.forEach(p => {
+            partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
+        });
+
+        const roomsWithPartnerType = rooms.map(r => ({
+            ...r,
+            partnerType: partnerTypeMap[r.partnerId?.toString()] || 'hotel'
+        }));
+
+        res.status(200).json(roomsWithPartnerType);
+    } catch (error) {
+        res.status(500).json({ message: "Error fetching all rooms", error: error.message });
+    }
+});
+
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', async (req, res) => {
     try {
