@@ -297,7 +297,8 @@ router.post('/login', async (req, res) => {
             phoneNumber: user.phoneNumber,
             role: user.role,
             isApproved: user.isApproved,
-            partnerType: user.partnerType
+            partnerType: user.partnerType,
+            businessName: user.businessName
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
