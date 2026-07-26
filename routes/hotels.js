@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const Hotel = require('../models/hotel');
+const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
 
 // GET all available hotels
 router.get('/', async (req, res) => {
@@ -43,8 +44,12 @@ router.get('/', async (req, res) => {
 });
 
 // POST a new hotel (Superadmin/Partner)
-router.post('/', async (req, res) => {
+router.post('/', authMiddleware, async (req, res) => {
     try {
+        const { name, partnerId, pricePerNight } = req.body;
+        if (!name || !partnerId || !pricePerNight) {
+            return res.status(400).json({ error: 'Missing required fields: name, partnerId, or pricePerNight.' });
+        }
         const newHotel = new Hotel(req.body);
         const savedHotel = await newHotel.save();
         res.status(201).json(savedHotel);
@@ -72,7 +77,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // DELETE a hotel
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', authMiddleware, async (req, res) => {
     try {
         const hotel = await Hotel.findById(req.params.id);
         if (hotel) {

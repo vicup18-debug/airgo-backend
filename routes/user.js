@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const User = require('../models/user');
+const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
 
 /**
  * PUT /api/user/fcm-token
@@ -12,10 +13,14 @@ const User = require('../models/user');
  * hosting layer.
  *
  * Body: { userId: string, fcmToken: string }
- */
-router.put('/fcm-token', async (req, res) => {
+// Note: authMiddleware verifies the JWT from the headers.
+router.put('/fcm-token', authMiddleware, async (req, res) => {
     try {
         const { userId, fcmToken } = req.body;
+        // Verify that the JWT token matches the userId they are trying to update
+        if (req.user._id.toString() !== userId && req.user.role !== 'admin' && req.user.role !== 'superadmin') {
+            return res.status(403).json({ error: 'Forbidden. You cannot update tokens for other users.' });
+        }
 
         if (!userId || !fcmToken) {
             return res.status(400).json({ error: 'userId and fcmToken are required.' });
@@ -96,7 +101,7 @@ router.get('/partner/stats/:userId', async (req, res) => {
 });
 
 // 🟢 NEW: Superadmin Stats Endpoint
-router.get('/superadmin/stats', async (req, res) => {
+router.get('/superadmin/stats', superadminMiddleware, async (req, res) => {
     try {
         const User = require('../models/user');
         const Booking = require('../models/booking');

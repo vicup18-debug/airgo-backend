@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const Room = require('../models/room');
+const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
 
 // 🟢 1. GET ALL ROOMS (Global Fetch for the Client Search Page)
 router.get('/', async (req, res) => {
@@ -58,9 +59,14 @@ router.get('/all-admin', async (req, res) => {
 });
 
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
-router.post('/', async (req, res) => {
+router.post('/', authMiddleware, async (req, res) => {
     try {
         const { partnerId, hotelName, hotelAddress, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
+        
+        if (!partnerId || !netPrice || !totalAllocated) {
+            return res.status(400).json({ error: 'Missing required fields: partnerId, netPrice, or totalAllocated.' });
+        }
+
         // Commented out standard 10% platform markup/commission: Math.round(Number(netPrice) * 1.10)
         const calculatedPricePerNight = Number(netPrice);
         const finalHotelName = hotelName || 'Premium Hotel';
@@ -135,7 +141,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // 🟢 5. UPDATE ROOM ALLOCATION, DISCOUNT, OR DETAILS (Partner & Admin Dashboard)
-router.put('/:id', async (req, res) => {
+router.put('/:id', authMiddleware, async (req, res) => {
     try {
         const updates = {};
         if (req.body.hotelName !== undefined) updates.hotelName = req.body.hotelName;
@@ -212,7 +218,7 @@ router.get('/unapproved/all', async (req, res) => {
 });
 
 // 🟢 APPROVE A ROOM CATEGORY (Superadmin Dashboard)
-router.put('/:id/approve', async (req, res) => {
+router.put('/:id/approve', superadminMiddleware, async (req, res) => {
     try {
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, { isApproved: true }, { new: true });
         
@@ -232,7 +238,7 @@ router.put('/:id/approve', async (req, res) => {
 });
 
 // 🟢 6. DELETE A ROOM CATEGORY (Superadmin cleanup & Rejection)
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', authMiddleware, async (req, res) => {
     try {
         await Room.findByIdAndDelete(req.params.id);
         res.status(200).json({ message: "Room category deleted successfully!" });
