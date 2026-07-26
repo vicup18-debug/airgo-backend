@@ -20,11 +20,20 @@ router.get('/', async (req, res) => {
 
         // 🟢 FIX FOR BUG 1: Map the actual room name instead of generic hotel name
         const Room = require('../models/room');
+        
+        // Fetch partner types
+        const partnerIds = [...new Set(hotels.map(h => h.partnerId))];
+        const partners = await User.find({ _id: { $in: partnerIds } }, '_id partnerType');
+        const partnerTypeMap = {};
+        partners.forEach(p => {
+            partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
+        });
+
         for (let hotel of hotels) {
-            const firstRoom = await Room.findOne({ hotelName: hotel.name, partnerId: hotel.partnerId, isApproved: true }).lean();
-            if (firstRoom && firstRoom.name) {
-                hotel.name = firstRoom.name; // Display 'Deluxe Room' instead of generic 'Premium Hotel'
-            }
+            hotel.partnerType = partnerTypeMap[hotel.partnerId] || 'hotel';
+            
+            // Removed the code that overwrote hotel.name with firstRoom.name
+            // per user request: "The name of the hotel should appear not the room category."
         }
 
         res.status(200).json(hotels);

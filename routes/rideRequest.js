@@ -70,7 +70,7 @@ router.post('/', async (req, res) => {
             userId: userId || authUser._id.toString(),
             clientName: clientName || authUser.name,
             clientEmail: clientEmail || authUser.email,
-            clientPhone: clientPhone || authUser.phoneNumber || authUser.phone || '',
+            clientPhone: clientPhone || authUser.phoneNumber || authUser.phone || 'Not Provided',
             fromAddress,
             toAddress,
             checkIn,
