@@ -38,6 +38,7 @@ async function getDriverBidBlockReason(driverId, options = {}) {
         itemType: 'car',
         isOffer: true,
         offerStatus: { $in: NEGOTIATION_STATUSES },
+        status: { $nin: ['Archived', 'Cancelled'] },
         ...bookingExclude
     });
     if (activeNegotiation) {
@@ -95,6 +96,7 @@ async function getClientBidBlockReason(userId, options = {}) {
         itemType: 'car',
         isOffer: true,
         offerStatus: { $in: NEGOTIATION_STATUSES },
+        status: { $nin: ['Archived', 'Cancelled'] },
         ...bookingExclude
     });
     if (activeNegotiation) {

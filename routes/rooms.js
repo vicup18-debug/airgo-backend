@@ -113,6 +113,11 @@ router.post('/', authMiddleware, async (req, res) => {
             }
         }
 
+        const io = req.app.get('io');
+        if (io) {
+            io.emit('new_room_approval_request', savedRoom);
+        }
+
         res.status(201).json({ message: "Room category published!", room: savedRoom });
     } catch (error) {
         res.status(500).json({ message: "Error creating room tier", error: error.message });
