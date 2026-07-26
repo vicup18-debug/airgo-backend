@@ -13,6 +13,7 @@ const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
  * hosting layer.
  *
  * Body: { userId: string, fcmToken: string }
+ */
 // Note: authMiddleware verifies the JWT from the headers.
 router.put('/fcm-token', authMiddleware, async (req, res) => {
     try {
