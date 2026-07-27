@@ -964,11 +964,10 @@ router.get('/available-requests', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Access restricted to drivers." });
         }
 
-        // Available requests are: itemType === 'car', status === 'Pending Escrow', partnerId === 'airgo_direct'
+        // Available requests are: itemType === 'car', status === 'Pending Escrow'
         const bookings = await Booking.find({
             itemType: 'car',
-            status: 'Pending Escrow',
-            partnerId: 'airgo_direct'
+            status: 'Pending Escrow'
         }).sort({ createdAt: -1 });
 
         res.status(200).json(bookings);
