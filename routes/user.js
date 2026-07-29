@@ -102,7 +102,7 @@ router.get('/partner/stats/:userId', async (req, res) => {
 });
 
 // 🟢 NEW: Superadmin Stats Endpoint
-router.get('/superadmin/stats', superadminMiddleware, async (req, res) => {
+router.get('/superadmin/stats', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const User = require('../models/user');
         const Booking = require('../models/booking');

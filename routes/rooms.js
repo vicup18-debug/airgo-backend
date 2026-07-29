@@ -223,7 +223,7 @@ router.get('/unapproved/all', async (req, res) => {
 });
 
 // 🟢 APPROVE A ROOM CATEGORY (Superadmin Dashboard)
-router.put('/:id/approve', superadminMiddleware, async (req, res) => {
+router.put('/:id/approve', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, { isApproved: true }, { new: true });
         
