@@ -5,6 +5,9 @@ const roomSchema = new mongoose.Schema({
     partnerId: { type: String, required: true },
     hotelName: { type: String, required: true },
     hotelAddress: { type: String }, // 🟢 NEW: Hotel brief address
+    city: { type: String },
+    state: { type: String },
+    country: { type: String, default: 'Nigeria' },
 
     // Room category details
     name: { type: String, required: true }, // e.g., "Presidential Suite", "Executive King"

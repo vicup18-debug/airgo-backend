@@ -4,6 +4,7 @@ const bookingSchema = new mongoose.Schema({
     // 🟢 UNIVERSAL BOOKING DATA
     userId: { type: String, required: true },
     itemId: { type: String, required: true },
+    rideRequestId: { type: String },
     itemName: { type: String, required: true },
     itemType: { type: String, enum: ['hotel', 'car'], required: true },
     partnerId: { type: String, required: true },

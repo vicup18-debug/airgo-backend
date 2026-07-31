@@ -542,6 +542,7 @@ router.put('/:id/select-driver', async (req, res) => {
         const newBooking = new Booking({
             userId: rideRequest.userId,
             itemId: 'taxi_ride',
+            rideRequestId: rideRequest._id.toString(),
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
@@ -663,8 +664,29 @@ router.put('/:id/cancel', async (req, res) => {
         rideRequest.status = 'cancelled';
         await rideRequest.save();
 
-        // Notify drivers to clear it from dashboard
+        const Booking = require('../models/Booking');
+        // Find associated pending bookings. Fallback to userId & checkIn if rideRequestId is missing on older bookings.
+        const activeBookings = await Booking.find({
+            $or: [
+                { rideRequestId: rideRequest._id.toString() },
+                { userId: rideRequest.userId, checkIn: rideRequest.checkIn }
+            ],
+            status: 'Pending Escrow'
+        });
+
         const io = req.app.get('io');
+        
+        for (let b of activeBookings) {
+            b.status = 'Cancelled';
+            b.offerStatus = 'Rejected';
+            await b.save();
+            if (io) {
+                io.to('drivers_room').emit('booking_cancelled', { bookingId: b._id.toString() });
+                io.to(`booking_${b._id}`).emit('booking_cancelled', { bookingId: b._id.toString() });
+            }
+        }
+
+        // Notify drivers to clear it from dashboard
         if (io) {
             io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
         }

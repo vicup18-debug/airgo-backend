@@ -61,7 +61,7 @@ router.get('/all-admin', async (req, res) => {
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', authMiddleware, async (req, res) => {
     try {
-        const { partnerId, hotelName, hotelAddress, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
+        const { partnerId, hotelName, hotelAddress, city, state, country, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
         
         if (!partnerId || !netPrice || !totalAllocated) {
             return res.status(400).json({ error: 'Missing required fields: partnerId, netPrice, or totalAllocated.' });
@@ -75,6 +75,9 @@ router.post('/', authMiddleware, async (req, res) => {
             partnerId,
             hotelName: finalHotelName,
             hotelAddress,
+            city,
+            state,
+            country: country || 'Nigeria',
             name: name || 'Premium Room',
             netPrice: Number(netPrice),
             pricePerNight: calculatedPricePerNight,
@@ -96,6 +99,9 @@ router.post('/', authMiddleware, async (req, res) => {
             const newHotel = new Hotel({
                 name: finalHotelName,
                 location: hotelAddress || 'Nigeria',
+                city,
+                state,
+                country: country || 'Nigeria',
                 pricePerNight: calculatedPricePerNight,
                 image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
                 description: description || '',
@@ -152,6 +158,8 @@ router.put('/:id', authMiddleware, async (req, res) => {
         if (req.body.hotelName !== undefined) updates.hotelName = req.body.hotelName;
         if (req.body.hotelAddress !== undefined) updates.hotelAddress = req.body.hotelAddress;
         if (req.body.name !== undefined) updates.name = req.body.name;
+        if (req.body.city !== undefined) updates.city = req.body.city;
+        if (req.body.state !== undefined) updates.state = req.body.state;
         if (req.body.netPrice !== undefined) {
             updates.netPrice = Number(req.body.netPrice);
             updates.markupPercentage = 0; // Commented out commission/markup
@@ -184,6 +192,8 @@ router.put('/:id', authMiddleware, async (req, res) => {
                     hotel.pricePerNight = lowest;
                 }
                 if (updates.hotelAddress) hotel.location = updates.hotelAddress;
+                if (updates.city) hotel.city = updates.city;
+                if (updates.state) hotel.state = updates.state;
                 if (updates.image) hotel.image = updates.image;
                 if (updates.description) hotel.description = updates.description;
                 await hotel.save();

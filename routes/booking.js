@@ -1454,6 +1454,50 @@ router.post('/', async (req, res) => {
     }
 });
 
+// 🟢 3.5 POST: Driver claims a regular car booking
+router.post('/:id/claim', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized." });
+        }
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can claim bookings." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found." });
+        }
+
+        if (booking.driverId) {
+            return res.status(400).json({ message: "This ride may have already been claimed." });
+        }
+        if (booking.status === 'Cancelled' || booking.status === 'Archived') {
+            return res.status(400).json({ message: "This booking has been cancelled." });
+        }
+
+        const driverId = authUser._id.toString();
+        const car = await Car.findOne({ driverId });
+        
+        booking.driverId = driverId;
+        booking.partnerId = car ? car.partnerId : driverId;
+        booking.vehicleNumber = car ? car.vehicleNumber : (authUser.vehicleNumber || 'ABJ-888-GW');
+        
+        await booking.save();
+
+        const io = req.app.get('io');
+        if (io) {
+            io.to('drivers_room').emit('booking_claimed', { bookingId: booking._id.toString() });
+        }
+
+        res.status(200).json({ message: "Booking claimed successfully!", booking });
+    } catch (error) {
+        console.error("Error claiming booking:", error);
+        res.status(500).json({ message: "Server error claiming booking" });
+    }
+});
+
 // 🟢 4. PUT: Update Booking Status (e.g. Disburse/Paid Out)
 router.put('/:id/status', async (req, res) => {
     try {
