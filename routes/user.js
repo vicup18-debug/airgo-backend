@@ -82,7 +82,8 @@ router.get('/partner/stats/:userId', async (req, res) => {
         
         const recentBookings = await Booking.find({
             partnerId: userId,
-            createdAt: { $gte: sevenDaysAgo }
+            createdAt: { $gte: sevenDaysAgo },
+            status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] }
         });
 
         const totalRevenue = recentBookings.reduce((sum, booking) => {
@@ -110,10 +111,10 @@ router.get('/superadmin/stats', authMiddleware, superadminMiddleware, async (req
         const totalUsers = await User.countDocuments({ role: { $in: ['client', 'user'] } });
         const totalPartners = await User.countDocuments({ role: 'partner' });
         
-        // Active bookings (e.g. status != 'cancelled' and status != 'completed')
-        const activeBookings = await Booking.countDocuments({ status: { $in: ['pending', 'confirmed', 'active', 'Trip Started', 'Escrow Active'] } });
+        // Active bookings (excluding cancelled and pending escrow offers)
+        const activeBookings = await Booking.countDocuments({ status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] } });
 
-        const allBookings = await Booking.find({ status: { $ne: 'cancelled' } });
+        const allBookings = await Booking.find({ status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] } });
         const totalRevenue = allBookings.reduce((sum, b) => {
             const p = typeof b.totalPrice === 'string'
                 ? parseInt(b.totalPrice.replace(/\D/g,''), 10)

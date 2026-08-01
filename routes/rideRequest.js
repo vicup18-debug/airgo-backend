@@ -664,7 +664,6 @@ router.put('/:id/cancel', async (req, res) => {
         rideRequest.status = 'cancelled';
         await rideRequest.save();
 
-        const Booking = require('../models/Booking');
         // Find associated pending bookings. Fallback to userId & checkIn if rideRequestId is missing on older bookings.
         const activeBookings = await Booking.find({
             $or: [
