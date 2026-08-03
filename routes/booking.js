@@ -1558,6 +1558,20 @@ router.put('/:id/status', async (req, res) => {
             return res.status(200).json(updatedBooking);
         }
 
+        // Initiate Paystack payout if status is being updated to 'Paid Out'
+        if (status === 'Paid Out') {
+            try {
+                if (booking.partnerId) {
+                    await initiatePaystackPayout(booking);
+                } else {
+                    console.log(`Booking ${booking._id} has no partnerId. Skipping Paystack payout.`);
+                }
+            } catch (payoutErr) {
+                console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
+                return res.status(400).json({ message: `Payout transfer failed: ${payoutErr.message}` });
+            }
+        }
+
         booking.status = status;
         if (paymentReference) {
             booking.paymentReference = paymentReference;
