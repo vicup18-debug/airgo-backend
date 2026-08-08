@@ -67,6 +67,12 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             stringData[k] = String(stringData[k]);
         });
 
+        const androidChannelId = stringData.channelId || 'airgo-urgent-alerts';
+        const customSound = stringData.sound || 'default';
+        
+        delete stringData.channelId;
+        delete stringData.sound;
+
         const payload = {
             notification: {
                 title: String(title),
@@ -77,15 +83,15 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             android: {
                 priority: 'HIGH',
                 notification: {
-                    sound: 'default',
-                    channelId: 'airgo-urgent-alerts'
+                    sound: customSound,
+                    channelId: androidChannelId
                 }
             },
             apns: {
                 headers: { 'apns-priority': '10' },
                 payload: {
                     aps: {
-                        sound: 'default'
+                        sound: customSound
                     }
                 }
             }

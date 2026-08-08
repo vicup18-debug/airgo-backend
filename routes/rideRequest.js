@@ -166,15 +166,15 @@ router.post('/', async (req, res) => {
                             android: {
                                 priority: 'high',
                                 notification: {
-                                    sound: 'default',
-                                    channelId: 'airgo-urgent-alerts'
+                                    sound: 'notification.wav',
+                                    channelId: 'airgo-ride-requests'
                                 }
                             },
                             apns: {
                                 headers: { 'apns-priority': '10' },
                                 payload: {
                                     aps: {
-                                        sound: 'default'
+                                        sound: 'notification.wav'
                                     }
                                 }
                             },
