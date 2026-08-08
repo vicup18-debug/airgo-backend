@@ -10,7 +10,7 @@ router.get('/', async (req, res) => {
         const inactivePartners = await User.find({ role: 'partner', $or: [{ isDeleted: true }, { isActive: false }] }, '_id');
         const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
-        const rooms = await Room.find({ partnerId: { $nin: inactivePartnerIds }, isApproved: true }).lean();
+        const rooms = await Room.find({ partnerId: { $nin: inactivePartnerIds }, isApproved: true, isActive: { $ne: false } }).lean();
         
         // Lookup partner accounts to map partnerType
         const partnerIds = [...new Set(rooms.map(r => r.partnerId))];
