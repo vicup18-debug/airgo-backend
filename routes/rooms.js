@@ -172,6 +172,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
         if (req.body.image !== undefined) updates.image = req.body.image;
         if (req.body.images !== undefined) updates.images = req.body.images;
         if (req.body.previewImage !== undefined) updates.previewImage = req.body.previewImage;
+        if (req.body.isActive !== undefined) updates.isActive = req.body.isActive === true || req.body.isActive === 'true';
 
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
         

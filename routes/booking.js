@@ -406,12 +406,51 @@ const autoCancelUnpaidBids = async () => {
     }
 };
 
+const autoCompleteHotelBookings = async () => {
+    try {
+        const now = new Date();
+        // checkOut is stored as 'YYYY-MM-DDT12:00' format string
+        const expiredBookings = await Booking.find({
+            status: { $in: ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement'] },
+            itemType: { $ne: 'car' },
+            checkOut: { $lt: now.toISOString() } // automatically triggers after 12:00 PM on the check-out date
+        });
+
+        if (expiredBookings.length > 0) {
+            console.log(`⏱️ Found ${expiredBookings.length} expired hotel bookings to auto-complete.`);
+            for (let booking of expiredBookings) {
+                try {
+                    console.log(`🏨 Auto-completing expired hotel booking ${booking._id}`);
+                    try {
+                        if (booking.partnerId) {
+                            await initiatePaystackPayout(booking);
+                        }
+                        booking.status = 'Completed & Disbursed';
+                    } catch (payoutErr) {
+                        console.error(`Paystack payout failed for auto-completed hotel booking ${booking._id}:`, payoutErr.message);
+                        booking.status = 'Completed';
+                    }
+                    await booking.save();
+                    broadcastBookingUpdate(null, booking);
+                    console.log(`✅ Auto-completed hotel booking ${booking._id}`);
+                } catch (err) {
+                    console.error(`Error completing expired hotel booking ${booking._id}:`, err);
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error running autoCompleteHotelBookings job:", error);
+    }
+};
+
 // Run the auto-cancellation check every 1 minute
 setInterval(autoCancelPendingBookings, 60 * 1000);
 // Run the auto-completion check every 1 minute
 setInterval(autoCompleteActiveTrips, 60 * 1000);
 // Run the unpaid bids cancellation check every 1 minute
 setInterval(autoCancelUnpaidBids, 60 * 1000);
+// Run the hotel auto-completion check every 1 minute
+setInterval(autoCompleteHotelBookings, 60 * 1000);
 
 // Helper to notify drivers of a new car booking request
 const notifyDriversOfRequest = async (booking) => {
