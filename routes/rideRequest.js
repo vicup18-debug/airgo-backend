@@ -85,7 +85,7 @@ router.post('/', async (req, res) => {
 
         const savedRequest = await newRideRequest.save();
 
-        // Find online drivers within 5,000 meters (5km)
+        // Find online drivers within 30,000 meters (30km)
         let nearbyDrivers = [];
         if (parsedPickupCoords) {
             try {
@@ -98,11 +98,11 @@ router.post('/', async (req, res) => {
                                 type: 'Point',
                                 coordinates: parsedPickupCoords.coordinates
                             },
-                            $maxDistance: 5000 // 5,000 meters
+                            $maxDistance: 30000 // 30,000 meters
                         }
                     }
                 });
-                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers within 5km.`);
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers within 30km.`);
             } catch (queryErr) {
                 console.error("Proximity query error:", queryErr);
             }
