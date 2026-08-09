@@ -630,6 +630,18 @@ router.post('/support', async (req, res) => {
     }
 });
 
+// 🚀 GET USER PROFILE DETAILS
+router.get('/profile/:id', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id).select('-password');
+        if (!user) return res.status(404).json({ message: "User not found" });
+        res.json({ user });
+    } catch (err) {
+        console.error("Fetch profile error:", err);
+        res.status(500).json({ message: "Server error" });
+    }
+});
+
 // 🟢 UPDATE USER PROFILE DETAILS (Task 10)
 router.put('/profile/:id', async (req, res) => {
     try {
