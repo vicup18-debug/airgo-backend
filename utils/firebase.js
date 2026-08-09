@@ -81,7 +81,7 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             data: stringData,
             token: user.fcmToken,
             android: {
-                priority: 'HIGH',
+                priority: 'high',
                 notification: {
                     sound: customSound,
                     channelId: androidChannelId
@@ -91,7 +91,8 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
                 headers: { 'apns-priority': '10' },
                 payload: {
                     aps: {
-                        sound: customSound
+                        sound: customSound,
+                        contentAvailable: true
                     }
                 }
             }

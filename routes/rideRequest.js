@@ -174,7 +174,8 @@ router.post('/', async (req, res) => {
                                 headers: { 'apns-priority': '10' },
                                 payload: {
                                     aps: {
-                                        sound: 'notification.wav'
+                                        sound: 'notification.wav',
+                                        contentAvailable: true
                                     }
                                 }
                             },
