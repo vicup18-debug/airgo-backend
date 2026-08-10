@@ -2571,6 +2571,21 @@ router.delete('/:id', async (req, res) => {
             console.error("Failed to write audit log for booking archiving:", auditErr.message);
         }
 
+        // Notify drivers that the booking is cancelled
+        if (req.app.get('io')) {
+            req.app.get('io').emit('booking_cancelled', { bookingId: booking._id.toString() });
+        }
+
+        if (booking.driverId) {
+            const { sendPushNotification } = require('../utils/firebase');
+            sendPushNotification(
+                booking.driverId,
+                "Ride Cancelled ❌",
+                "The client has cancelled the ride request.",
+                { type: 'booking_cancelled', bookingId: booking._id.toString() }
+            );
+        }
+
         res.status(200).json({ message: "Booking archived and inventory released successfully!" });
     } catch (error) {
         console.error("Error cancelling booking:", error);
