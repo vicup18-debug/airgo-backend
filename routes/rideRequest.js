@@ -44,8 +44,8 @@ router.post('/', async (req, res) => {
             pickupCoords
         } = req.body;
 
-        if (!fromAddress || !toAddress || !checkIn || !offeredPrice) {
-            return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn, offeredPrice)." });
+        if (!fromAddress || !toAddress || !checkIn) {
+            return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn)." });
         }
 
         const clientUserId = userId || authUser._id.toString();
@@ -156,7 +156,7 @@ router.post('/', async (req, res) => {
                         const payload = {
                             notification: {
                                 title: "🚕 New Ride Request Available!",
-                                body: `From: ${savedRequest.fromAddress.split(',')[0]} ➔ ${savedRequest.toAddress.split(',')[0]} | Price: ₦${Number(savedRequest.offeredPrice.replace(/[^0-9.-]+/g,"") || 0).toLocaleString()}`
+                                body: `From: ${savedRequest.fromAddress.split(',')[0]} ➔ ${savedRequest.toAddress.split(',')[0]}`
                             },
                             data: {
                                 bookingId: savedRequest._id.toString(),

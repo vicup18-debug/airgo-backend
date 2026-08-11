@@ -50,7 +50,7 @@ const userSchema = new mongoose.Schema({
     isApproved: {
         type: Boolean,
         default: function () {
-            return this.role === 'client' || this.role === 'admin' ? true : false;
+            return this.role === 'client' || this.role === 'admin' || this.role === 'driver' ? true : false;
         }
     },
 
