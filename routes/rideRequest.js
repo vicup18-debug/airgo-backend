@@ -300,7 +300,8 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
             fare: sanitizedFare,
-            vehicleDetails: resolvedVehicleDetails
+            vehicleDetails: resolvedVehicleDetails,
+            vehicleImage: car ? car.image : ''
         });
 
         await rideRequest.save();

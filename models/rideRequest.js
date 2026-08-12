@@ -20,6 +20,7 @@ const rideRequestSchema = new mongoose.Schema({
         driverPhone: { type: String },
         fare: { type: Number, required: true },
         vehicleDetails: { type: String },
+        vehicleImage: { type: String },
         createdAt: { type: Date, default: Date.now }
     }],
     pickupCoords: {
