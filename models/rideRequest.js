@@ -10,7 +10,7 @@ const rideRequestSchema = new mongoose.Schema({
     checkIn: { type: String, required: true },
     checkOut: { type: String, required: true },
     distance: { type: Number, default: 0 },
-    offeredPrice: { type: String, required: true },
+    offeredPrice: { type: String, required: false, default: '0' },
     travelScope: { type: String, default: 'Intra-City' },
     status: { type: String, enum: ['pending', 'accepted', 'cancelled', 'countered', 'negotiating', 'Pending', 'Accepted', 'Cancelled', 'Countered', 'Negotiating'], default: 'pending' },
     driverOffers: [{

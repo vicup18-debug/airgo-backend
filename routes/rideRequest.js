@@ -40,7 +40,7 @@ router.post('/', async (req, res) => {
         const {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
-            distance, offeredPrice, travelScope, city,
+            distance, offeredPrice = '0', travelScope, city,
             pickupCoords
         } = req.body;
 
