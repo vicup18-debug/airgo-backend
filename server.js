@@ -122,6 +122,34 @@ app.post('/api/payments/webhook', async (req, res) => {
                         console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
                     }
                 }
+            } else if (event.event === 'transfer.success') {
+                const TripPayment = require('./models/tripPayment');
+                const transferCode = event.data.transfer_code;
+                const payment = await TripPayment.findOne({ paystackTransferCode: transferCode });
+                if (payment) {
+                    payment.payoutStatus = 'success';
+                    payment.paymentStatus = 'released';
+                    payment.payoutReleasedAt = new Date();
+                    await payment.save();
+                    
+                    const Booking = require('./models/booking');
+                    const booking = await Booking.findById(payment.tripId);
+                    if (booking) {
+                        booking.status = 'Completed & Disbursed';
+                        await booking.save();
+                    }
+                    console.log(`✅ Paystack Webhook Verified & Payout ${payment._id} marked as Success.`);
+                }
+            } else if (event.event === 'transfer.failed' || event.event === 'transfer.reversed') {
+                const TripPayment = require('./models/tripPayment');
+                const transferCode = event.data.transfer_code;
+                const payment = await TripPayment.findOne({ paystackTransferCode: transferCode });
+                if (payment) {
+                    payment.payoutStatus = 'failed';
+                    // We intentionally leave paymentStatus as 'held' so it can be retried by admin
+                    await payment.save();
+                    console.log(`❌ Paystack Webhook Verified & Payout ${payment._id} failed.`);
+                }
             }
         }
         res.sendStatus(200);
@@ -139,7 +167,12 @@ app.post('/api/payments/webhook', async (req, res) => {
 
 // Database Connection
 mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db')
-    .then(() => console.log("✅ Airgo Database Connected"))
+    .then(() => {
+        console.log("✅ Airgo Database Connected");
+        // Start Escrow Payout Cron Job
+        const startPayoutCron = require('./cron/payoutCron');
+        startPayoutCron();
+    })
     .catch(err => console.log("❌ DB Connection Error:", err));
 
 // WebSocket Interaction Logic

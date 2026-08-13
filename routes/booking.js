@@ -8,6 +8,8 @@ const Booking = require('../models/booking');
 const Room = require('../models/room'); 
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
+const TripPayment = require('../models/tripPayment');
+const crypto = require('crypto');
 const { sendPushNotification } = require('../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
 
@@ -1856,15 +1858,8 @@ router.put('/:id/end-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        booking.status = 'Completed';
-        if (booking.itemType === 'car') {
-            try {
-                await initiatePaystackPayout(booking);
-                booking.status = 'Completed & Disbursed';
-            } catch (payoutErr) {
-                console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
-            }
-        }
+        // If client ends it, maybe we still need a release step, or we just set it to 'Trip Ended'
+        booking.status = 'Trip Ended';
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1916,15 +1911,7 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        booking.status = 'Completed';
-        if (booking.itemType === 'car') {
-            try {
-                await initiatePaystackPayout(booking);
-                booking.status = 'Completed & Disbursed';
-            } catch (payoutErr) {
-                console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
-            }
-        }
+        booking.status = 'Trip Ended';
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
@@ -1948,6 +1935,75 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
     } catch (error) {
         console.error("Error confirming trip end:", error);
         res.status(500).json({ message: "Server error confirming trip end" });
+    }
+});
+
+// 🟢 4f. PUT: Client Confirm Payout (Client releases funds, starting the 1-hour payout timer)
+router.put('/:id/client-confirm-payout', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+
+        // Only the assigned client or admin can release funds
+        const isClient = authUser._id.toString() === booking.userId;
+        const isAdmin = authUser.role === 'admin';
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client can release funds." });
+        }
+
+        if (booking.status !== 'Trip Ended' && booking.status !== 'Completed') {
+            return res.status(400).json({ message: `Cannot release funds. Trip must be ended first.` });
+        }
+
+        const oldStatus = booking.status;
+        booking.status = 'Completed & Awaiting Disbursement';
+        
+        // Create the TripPayment record
+        const tripPayment = new TripPayment({
+            tripId: booking._id,
+            clientId: booking.userId,
+            driverId: booking.driverId || booking.partnerId,
+            amountCollected: booking.totalPrice,
+            platformCommission: booking.commissionAmount,
+            driverPayoutAmount: booking.netPayout,
+            paymentStatus: 'held',
+            payoutStatus: 'pending',
+            paystackTransactionReference: booking.paymentReference || 'unknown',
+            tripEndedAt: new Date(), // Sets the start of the 1-hour hold timer
+            idempotencyKey: `payout_${booking._id}_${Date.now()}`
+        });
+        await tripPayment.save();
+
+        await booking.save();
+        broadcastBookingUpdate(req, booking);
+
+        // Audit Log
+        try {
+            const logEntry = new AuditLog({
+                actorId: authUser._id.toString(),
+                actorEmail: authUser.email,
+                actorName: authUser.name,
+                actorRole: authUser.role,
+                action: 'CLIENT_RELEASE_FUNDS',
+                bookingId: booking._id.toString(),
+                details: { oldStatus, newStatus: booking.status, tripPaymentId: tripPayment._id }
+            });
+            await logEntry.save();
+        } catch (err) {
+            console.error("Failed to write audit log for client release funds:", err.message);
+        }
+
+        res.status(200).json({ message: "Funds released! Driver will receive payout shortly.", booking });
+    } catch (error) {
+        console.error("Error releasing funds:", error);
+        res.status(500).json({ message: "Server error releasing funds" });
     }
 });
 
@@ -2679,5 +2735,19 @@ router.setIo = (io) => {
 };
 
 router.confirmBookingPayment = confirmBookingPayment;
+// 🟢 Admin: Get all Trip Payments
+router.get('/trip-payments/all', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser || authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Admin access required." });
+        }
+        const payments = await TripPayment.find().populate('tripId clientId driverId').sort({ createdAt: -1 });
+        res.status(200).json(payments);
+    } catch (error) {
+        console.error("Error fetching trip payments:", error);
+        res.status(500).json({ message: "Server error fetching trip payments" });
+    }
+});
 
 module.exports = router;

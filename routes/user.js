@@ -1,4 +1,5 @@
 const express = require('express');
+const axios = require('axios');
 const router = express.Router();
 const User = require('../models/user');
 const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
@@ -132,6 +133,66 @@ router.get('/superadmin/stats', authMiddleware, superadminMiddleware, async (req
     } catch (error) {
         console.error('Error fetching superadmin stats:', error);
         res.status(500).json({ error: 'Server error fetching stats.' });
+    }
+});
+
+// GET /banks - Fetch Paystack banks
+router.get('/banks', authMiddleware, async (req, res) => {
+    try {
+        const response = await axios.get('https://api.paystack.co/bank?currency=NGN', {
+            headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }
+        });
+        res.status(200).json(response.data);
+    } catch (error) {
+        console.error('Error fetching banks:', error.response?.data || error.message);
+        res.status(500).json({ error: 'Failed to fetch banks' });
+    }
+});
+
+// POST /bank-setup - Verify bank and generate recipient_code
+router.post('/bank-setup', authMiddleware, async (req, res) => {
+    try {
+        const { accountNumber, bankCode } = req.body;
+        if (!accountNumber || !bankCode) {
+            return res.status(400).json({ error: 'Account number and bank code are required' });
+        }
+
+        // 1. Resolve Account Name
+        const resolveRes = await axios.get(`https://api.paystack.co/bank/resolve?account_number=${accountNumber}&bank_code=${bankCode}`, {
+            headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }
+        });
+        
+        const accountName = resolveRes.data.data.account_name;
+
+        // 2. Create Transfer Recipient
+        const recipientRes = await axios.post('https://api.paystack.co/transferrecipient', {
+            type: 'nuban',
+            name: accountName,
+            account_number: accountNumber,
+            bank_code: bankCode,
+            currency: 'NGN'
+        }, {
+            headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }
+        });
+
+        const recipientCode = recipientRes.data.data.recipient_code;
+        const bankName = recipientRes.data.data.details.bank_name;
+
+        // 3. Save to User Model
+        const user = await User.findById(req.user.id || req.user._id);
+        if (!user) return res.status(404).json({ error: 'User not found' });
+
+        user.accountNumber = accountNumber;
+        user.bankCode = bankCode;
+        user.accountName = accountName;
+        user.bankName = bankName;
+        user.paystack_recipient_code = recipientCode;
+        await user.save();
+
+        res.status(200).json({ message: 'Bank details verified and saved successfully', accountName, recipientCode });
+    } catch (error) {
+        console.error('Error setting up bank:', error.response?.data || error.message);
+        res.status(500).json({ error: error.response?.data?.message || 'Failed to setup bank details' });
     }
 });
 
