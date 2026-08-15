@@ -2286,9 +2286,29 @@ router.put('/:id', async (req, res) => {
                         }
                     }
                     booking.status = 'Pending Escrow';
+                    
+                    if (booking.driverId) {
+                        const { sendPushNotification } = require('../utils/firebase');
+                        sendPushNotification(
+                            booking.driverId,
+                            '🤝 Passenger Accepted!',
+                            `The passenger accepted your final bid for ${booking.itemName || 'their ride'}. Awaiting escrow payment.`,
+                            { bookingId: booking._id.toString(), type: 'client_accepted', click_action: '/driver' }
+                        ).catch(console.error);
+                    }
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);
+                    
+                    if (booking.driverId) {
+                        const { sendPushNotification } = require('../utils/firebase');
+                        sendPushNotification(
+                            booking.driverId,
+                            '❌ Passenger Declined',
+                            `The passenger declined your bid for ${booking.itemName || 'their ride'}.`,
+                            { bookingId: booking._id.toString(), type: 'client_rejected', click_action: '/driver' }
+                        ).catch(console.error);
+                    }
                 }
             }
             const isOnlyPlateOrOfferUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
