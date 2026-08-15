@@ -98,16 +98,11 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             }
         };
 
-        // 🟢 FOR RIDE REQUESTS: We delete the FCM "notification" block so it becomes a "Data-Only" message.
-        // This forces the React Native background handler to wake up, allowing @notifee/react-native
-        // to manually trigger a Full-Screen Intent that forcibly wakes up the sleeping Android device screen.
-        if (stringData.type === 'ride_request') {
-            delete payload.notification;
-            if (payload.android && payload.android.notification) {
-                delete payload.android.notification;
-            }
-        }
-
+        // 🟢 FOR RIDE REQUESTS: We previously deleted the FCM "notification" block.
+        // However, this caused Android to drop the notification entirely if the app was in deep sleep.
+        // We now leave the notification block intact so Google Play Services guarantees delivery,
+        // and we rely on Notifee in the background task to add the full-screen wake overlay if possible.
+        
         await messaging.send(payload);
         console.log(`📡 FCM Push: Sent "${title}" to user ${userId}`);
     } catch (err) {
