@@ -192,13 +192,13 @@ io.on('connection', (socket) => {
 
     // Join drivers general channel for real-time alerts
     socket.on('join_drivers', (data) => {
+        socket.join('drivers_room');
+        console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
+        
         const city = data && data.city ? data.city.toLowerCase().trim() : '';
         if (city) {
             socket.join(`drivers_${city}`);
             console.log(`👤 Socket ${socket.id} joined drivers alert channel for city: ${city}`);
-        } else {
-            socket.join('drivers_room');
-            console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
         }
     });
 
