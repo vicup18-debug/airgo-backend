@@ -72,9 +72,12 @@ router.get('/partner/stats/:userId', async (req, res) => {
         const endOfDay = new Date();
         endOfDay.setHours(23, 59, 59, 999);
 
+        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'];
+
         const bookingsToday = await Booking.countDocuments({
             partnerId: userId,
-            createdAt: { $gte: startOfDay, $lte: endOfDay }
+            createdAt: { $gte: startOfDay, $lte: endOfDay },
+            status: { $in: successfulStatuses }
         });
 
         // Total Revenue (Past 7 Days approx or all time? User asked for Revenue (Last 7 Days) in the UI originally. Let's do 7 days)
@@ -84,7 +87,7 @@ router.get('/partner/stats/:userId', async (req, res) => {
         const recentBookings = await Booking.find({
             partnerId: userId,
             createdAt: { $gte: sevenDaysAgo },
-            status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] }
+            status: { $in: successfulStatuses }
         });
 
         const totalRevenue = recentBookings.reduce((sum, booking) => {
@@ -112,10 +115,12 @@ router.get('/superadmin/stats', authMiddleware, superadminMiddleware, async (req
         const totalUsers = await User.countDocuments({ role: { $in: ['client', 'user'] } });
         const totalPartners = await User.countDocuments({ role: 'partner' });
         
-        // Active bookings (excluding cancelled and pending escrow offers)
-        const activeBookings = await Booking.countDocuments({ status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] } });
+        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'];
 
-        const allBookings = await Booking.find({ status: { $nin: ['cancelled', 'Cancelled', 'Pending Escrow', 'Rejected'] } });
+        // Active bookings
+        const activeBookings = await Booking.countDocuments({ status: { $in: successfulStatuses } });
+
+        const allBookings = await Booking.find({ status: { $in: successfulStatuses } });
         const totalRevenue = allBookings.reduce((sum, b) => {
             const p = typeof b.totalPrice === 'string'
                 ? parseInt(b.totalPrice.replace(/\D/g,''), 10)
