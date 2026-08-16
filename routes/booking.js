@@ -2204,7 +2204,7 @@ router.put('/:id/select-driver', async (req, res) => {
     }
 });
 
-// 🟢 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
+// 🛠️ 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {
         const authUser = await getAuthUser(req);
@@ -2251,6 +2251,10 @@ router.put('/:id', async (req, res) => {
             }
             if (counterPrice !== undefined) {
                 booking.counterPrice = counterPrice;
+                updated = true;
+            }
+            if (totalPrice !== undefined) {
+                booking.totalPrice = totalPrice;
                 updated = true;
             }
             if (!updated) {
@@ -2767,6 +2771,20 @@ router.get('/trip-payments/all', async (req, res) => {
     } catch (error) {
         console.error("Error fetching trip payments:", error);
         res.status(500).json({ message: "Server error fetching trip payments" });
+    }
+});
+
+// GET: Fetch a specific booking by ID (Must be at the end to avoid shadowing other routes like /trip-payments/all or /:id/invoice)
+router.get('/:id', async (req, res) => {
+    try {
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) {
+            return res.status(404).json({ message: "Booking not found" });
+        }
+        res.json(booking);
+    } catch (err) {
+        console.error("Error fetching booking by ID:", err);
+        res.status(500).json({ message: "Server error fetching booking" });
     }
 });
 
