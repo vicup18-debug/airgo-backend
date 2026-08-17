@@ -2243,6 +2243,18 @@ router.put('/:id', async (req, res) => {
                 booking.offerStatus = offerStatus;
                 updated = true;
                 if (offerStatus === 'Accepted') {
+                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
+                    if (newPrice !== undefined && newPrice !== null) {
+                        booking.totalPrice = String(newPrice);
+                        // Re-calculate netPayout and commissionAmount
+                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
+                        if (gross > 0) {
+                            let commissionAmount = Math.round(gross * 0.11);
+                            let netPayout = gross - commissionAmount;
+                            booking.commissionAmount = commissionAmount;
+                            booking.netPayout = netPayout;
+                        }
+                    }
                     booking.status = 'Pending Escrow';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
@@ -2276,15 +2288,14 @@ router.put('/:id', async (req, res) => {
                 booking.offerStatus = offerStatus;
                 updated = true;
                 if (offerStatus === 'Accepted') {
-                    if (totalPrice !== undefined) {
-                        booking.totalPrice = totalPrice;
+                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
+                    if (newPrice !== undefined && newPrice !== null) {
+                        booking.totalPrice = String(newPrice);
                         // Re-calculate netPayout and commissionAmount based on new accepted totalPrice!
-                        const gross = parseFloat(totalPrice.replace(/[^0-9.-]+/g,"")) || 0;
+                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
                         if (gross > 0) {
-                            let commissionAmount = 0;
-                            let netPayout = 0;
-                            commissionAmount = Math.round(gross * 0.11);
-                            netPayout = gross - commissionAmount;
+                            let commissionAmount = Math.round(gross * 0.11);
+                            let netPayout = gross - commissionAmount;
                             booking.commissionAmount = commissionAmount;
                             booking.netPayout = netPayout;
                         }
