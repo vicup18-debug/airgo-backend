@@ -1858,8 +1858,8 @@ router.put('/:id/end-trip', async (req, res) => {
         }
 
         const oldStatus = booking.status;
-        // If client ends it, maybe we still need a release step, or we just set it to 'Trip Ended'
-        booking.status = 'Trip Ended';
+        // Set it to Completed
+        booking.status = 'Completed';
         await booking.save();
         broadcastBookingUpdate(req, booking);
 
