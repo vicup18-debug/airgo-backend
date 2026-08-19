@@ -954,7 +954,7 @@ router.get('/', async (req, res) => {
         let query = {};
         let redact = false;
 
-        if (user.role === 'admin') {
+        if ((['admin', 'superadmin'].includes(user.role))) {
             // Superadmin sees all bookings with full details
             query = {};
         } else if (user.role === 'partner') {
@@ -1105,7 +1105,7 @@ router.post('/', async (req, res) => {
         const authUser = await getAuthUser(req);
         let createdBy = 'client';
         if (authUser) {
-            if (authUser.role === 'admin') {
+            if (auth(['admin', 'superadmin'].includes(user.role))) {
                 createdBy = authUser.email;
             } else {
                 createdBy = authUser.role;
@@ -1577,7 +1577,7 @@ router.put('/:id/status', async (req, res) => {
         }
 
         const isOwner = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
 
         if (!isAdmin) {
             if (isOwner && (status === 'Paid' || status === 'Paid - Escrow Secured')) {
@@ -1686,7 +1686,7 @@ router.put('/:id/start-trip', async (req, res) => {
         // Both the assigned driver (partnerId/driverId), client (userId), or admin can start the trip
         const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
         const isClient = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isPartner && !isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver or client can start this trip." });
         }
@@ -1817,7 +1817,7 @@ router.put('/:id/confirm-start-trip', async (req, res) => {
 
         // Only the assigned client (userId) or admin can confirm the start
         const isClient = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the client can confirm this trip start." });
         }
@@ -1871,7 +1871,7 @@ router.put('/:id/end-trip', async (req, res) => {
         // Both the assigned client (userId), driver (partnerId/driverId), or admin can end the trip
         const isClient = authUser._id.toString() === booking.userId;
         const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isClient && !isPartner && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the client or driver can end this trip." });
         }
@@ -1924,7 +1924,7 @@ router.put('/:id/confirm-end-trip', async (req, res) => {
 
         // Only the assigned driver (partnerId/driverId) or admin can confirm the end
         const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isPartner && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver can confirm this trip end." });
         }
@@ -1976,7 +1976,7 @@ router.put('/:id/client-confirm-payout', async (req, res) => {
 
         // Only the assigned client or admin can release funds
         const isClient = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the client can release funds." });
         }
@@ -2148,7 +2148,7 @@ router.put('/:id/select-driver', async (req, res) => {
         }
 
         const isClient = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the booking client can select the driver." });
         }
@@ -2242,7 +2242,7 @@ router.put('/:id', async (req, res) => {
         // Security check: Only admin OR the booking owner OR the booking partner/driver can edit
         const isOwner = authUser._id.toString() === booking.userId;
         const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isAdmin && !isOwner && !isPartner) {
             return res.status(403).json({ message: "Forbidden. You do not have permission to modify this booking." });
         }
@@ -2646,7 +2646,7 @@ router.delete('/:id', async (req, res) => {
 
         // Security check: Only admin OR the booking owner can cancel
         const isOwner = authUser._id.toString() === booking.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
         if (!isAdmin && !isOwner) {
             return res.status(403).json({ message: "Forbidden. You do not have permission to cancel this booking." });
         }
@@ -2725,7 +2725,7 @@ router.post('/:id/resend-email', async (req, res) => {
         // Authorization check: Only admin, the client themselves, or the partner/driver of the booking can resend
         const isClient = authUser._id.toString() === booking.userId;
         const isPartner = authUser._id.toString() === booking.partnerId || authUser._id.toString() === booking.driverId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = auth(['admin', 'superadmin'].includes(user.role));
 
         if (!isClient && !isPartner && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. You are not authorized to resend emails for this booking." });

@@ -474,7 +474,7 @@ router.put('/:id/select-driver', async (req, res) => {
         }
 
         const isClient = authUser._id.toString() === rideRequest.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = (['admin', 'superadmin'].includes(authUser.role));
         if (!isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the requesting client can select the driver." });
         }
@@ -658,7 +658,7 @@ router.put('/:id/cancel', async (req, res) => {
         }
 
         const isClient = authUser._id.toString() === rideRequest.userId;
-        const isAdmin = authUser.role === 'admin';
+        const isAdmin = (['admin', 'superadmin'].includes(authUser.role));
         if (!isClient && !isAdmin) {
             return res.status(403).json({ message: "Forbidden. Only the client can cancel the request." });
         }

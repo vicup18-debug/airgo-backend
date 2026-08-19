@@ -30,7 +30,7 @@ router.get('/', async (req, res) => {
         const inactivePartnerIds = inactivePartners.map(p => p._id.toString());
 
         const user = await getAuthUser(req);
-        const isAdminOrPartner = user && (user.role === 'admin' || user.role === 'partner');
+        const isAdminOrPartner = user && ((['admin', 'superadmin'].includes(user.role)) || user.role === 'partner');
 
         let query = { 
             available: true,
