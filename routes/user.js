@@ -58,10 +58,10 @@ router.get('/partner/stats/:userId', async (req, res) => {
         let activeItems = 0;
         if (isCarPartner) {
             const Car = require('../models/cars');
-            activeItems = await Car.countDocuments({ partnerId: userId, isApproved: true });
+            activeItems = await Car.countDocuments({ partnerId: userId, available: true });
         } else {
             const Room = require('../models/room');
-            activeItems = await Room.countDocuments({ partnerId: userId, isApproved: true });
+            activeItems = await Room.countDocuments({ partnerId: userId, available: true });
         }
 
         const Booking = require('../models/booking');
@@ -72,7 +72,7 @@ router.get('/partner/stats/:userId', async (req, res) => {
         const endOfDay = new Date();
         endOfDay.setHours(23, 59, 59, 999);
 
-        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'];
+        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending', 'Trip Ended'];
 
         const bookingsToday = await Booking.countDocuments({
             partnerId: userId,
@@ -115,7 +115,7 @@ router.get('/superadmin/stats', authMiddleware, superadminMiddleware, async (req
         const totalUsers = await User.countDocuments({ role: { $in: ['client', 'user'] } });
         const totalPartners = await User.countDocuments({ role: 'partner' });
         
-        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'];
+        const successfulStatuses = ['Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending', 'Trip Ended'];
 
         // Active bookings
         const activeBookings = await Booking.countDocuments({ status: { $in: successfulStatuses } });

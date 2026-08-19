@@ -1019,6 +1019,29 @@ router.get('/available-requests', async (req, res) => {
 });
 
 // 🟢 2. GET BOOKINGS FOR SPECIFIC CLIENT/PARTNER
+// dYY NEW: GET /partner/:partnerId - Get all bookings for a partner
+router.get('/partner/:partnerId', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const requestedPartnerId = req.params.partnerId;
+        const currentUserId = user._id.toString();
+
+        if (user.role !== 'admin' && user.role !== 'superadmin' && currentUserId !== requestedPartnerId) {
+            return res.status(403).json({ message: "Forbidden. Access to other partners' bookings is restricted." });
+        }
+
+        const bookings = await Booking.find({ partnerId: requestedPartnerId }).sort({ createdAt: -1 });
+        res.status(200).json(bookings);
+    } catch (error) {
+        console.error("Error fetching partner bookings:", error);
+        res.status(500).json({ message: "Error fetching partner bookings" });
+    }
+});
+
 router.get('/user/:userId', async (req, res) => {
     try {
         await autoCancelPendingBookings(); // Auto-cancel expired bookings before querying
