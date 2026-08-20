@@ -238,11 +238,77 @@ io.on('connection', (socket) => {
         console.log(`👤 Socket ${socket.id} left booking chat room: ${bookingId}`);
     });
 
-    // Real-time message broadcast
-    socket.on('new_chat_message', (message) => {
-        // Broadcast the message to all participants in the room
+    // Join private user room for targeted notifications
+    socket.on('join_user', ({ userId }) => {
+        if (userId) {
+            socket.join(userId);
+            console.log(`👤 Socket ${socket.id} joined user room: ${userId}`);
+        }
+    });
+
+    // Real-time message broadcast & notification router
+    socket.on('new_chat_message', async (message) => {
+        if (!message || !message.bookingId) return;
+        // Broadcast the message to all participants actively in the chatroom
         io.to(message.bookingId).emit('receive_chat_message', message);
         console.log(`✉️ Chat message broadcast in room ${message.bookingId}`);
+
+        try {
+            const Booking = require('./models/booking');
+            const { sendPushNotification } = require('./utils/firebase');
+            const booking = await Booking.findById(message.bookingId);
+            if (!booking) return;
+
+            const isClient = String(message.senderId) === String(booking.userId) || message.senderRole === 'client';
+            const chatAlert = {
+                bookingId: booking._id.toString(),
+                bookingName: booking.itemName || 'Ride Chat',
+                senderId: message.senderId,
+                senderName: message.senderName || (isClient ? 'Passenger' : 'Driver'),
+                senderRole: message.senderRole || (isClient ? 'client' : 'partner'),
+                text: message.text,
+                createdAt: message.createdAt || new Date().toISOString()
+            };
+
+            if (isClient) {
+                // Sent by Passenger -> Notify Driver & Partner
+                if (booking.driverId) {
+                    io.to(booking.driverId).emit('incoming_chat_notification', chatAlert);
+                    sendPushNotification(
+                        booking.driverId,
+                        `💬 New Message from ${chatAlert.senderName}`,
+                        message.text,
+                        {
+                            bookingId: booking._id.toString(),
+                            type: 'chat_message',
+                            click_action: '/driver'
+                        }
+                    );
+                }
+                if (booking.partnerId) {
+                    io.to(`partner_${booking.partnerId}`).emit('incoming_chat_notification', chatAlert);
+                }
+                io.to(`booking_${booking._id}`).emit('incoming_chat_notification', chatAlert);
+            } else {
+                // Sent by Driver / Partner -> Notify Passenger (Client)
+                io.to(`booking_${booking._id}`).emit('incoming_chat_notification', chatAlert);
+                if (booking.userId) {
+                    io.to(booking.userId).emit('incoming_chat_notification', chatAlert);
+                    sendPushNotification(
+                        booking.userId,
+                        `💬 New Message from Driver (${chatAlert.senderName})`,
+                        message.text,
+                        {
+                            bookingId: booking._id.toString(),
+                            type: 'chat_message',
+                            click_action: '/dashboard'
+                        }
+                    );
+                }
+            }
+        } catch (err) {
+            console.error("Error in new_chat_message notification router:", err);
+        }
     });
 
     // VoIP signaling forwarder

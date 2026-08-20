@@ -100,6 +100,75 @@ router.post('/message', async (req, res) => {
         });
 
         const savedMessage = await newMessage.save();
+
+        // ⚡ REAL-TIME DISPATCH & NOTIFICATIONS
+        const io = req.app.get('io');
+        if (io) {
+            io.to(bookingId).emit('receive_chat_message', savedMessage);
+            
+            const chatAlert = {
+                bookingId: booking._id.toString(),
+                bookingName: booking.itemName || 'Ride Chat',
+                senderId: user._id.toString(),
+                senderName: user.name || (isClient ? 'Passenger' : 'Driver'),
+                senderRole,
+                text: savedMessage.text,
+                createdAt: savedMessage.createdAt
+            };
+
+            if (isClient) {
+                // Sent by Passenger -> Notify Driver & Partner
+                if (booking.driverId) {
+                    io.to(booking.driverId).emit('incoming_chat_notification', chatAlert);
+                }
+                if (booking.partnerId) {
+                    io.to(`partner_${booking.partnerId}`).emit('incoming_chat_notification', chatAlert);
+                }
+                io.to(`booking_${booking._id}`).emit('incoming_chat_notification', chatAlert);
+            } else {
+                // Sent by Driver / Partner -> Notify Passenger (Client)
+                io.to(`booking_${booking._id}`).emit('incoming_chat_notification', chatAlert);
+                if (booking.userId) {
+                    io.to(booking.userId).emit('incoming_chat_notification', chatAlert);
+                }
+            }
+        }
+
+        // 📱 BACKGROUND FCM PUSH NOTIFICATION
+        try {
+            const { sendPushNotification } = require('../utils/firebase');
+            if (isClient) {
+                const targetId = booking.driverId || booking.partnerId;
+                if (targetId) {
+                    sendPushNotification(
+                        targetId,
+                        `💬 New Message from ${user.name || 'Passenger'}`,
+                        savedMessage.text,
+                        {
+                            bookingId: booking._id.toString(),
+                            type: 'chat_message',
+                            click_action: booking.driverId ? '/driver' : '/partner'
+                        }
+                    );
+                }
+            } else {
+                if (booking.userId) {
+                    sendPushNotification(
+                        booking.userId,
+                        `💬 New Message from Driver (${user.name || 'Driver'})`,
+                        savedMessage.text,
+                        {
+                            bookingId: booking._id.toString(),
+                            type: 'chat_message',
+                            click_action: '/dashboard'
+                        }
+                    );
+                }
+            }
+        } catch (pushErr) {
+            console.error("Chat FCM push error:", pushErr);
+        }
+
         res.status(201).json(savedMessage);
     } catch (error) {
         res.status(500).json({ error: error.message });
