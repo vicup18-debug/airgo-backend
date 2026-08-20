@@ -2703,17 +2703,44 @@ router.delete('/:id', async (req, res) => {
             console.error("Failed to write audit log for booking archiving:", auditErr.message);
         }
 
-        // Notify drivers that the booking is cancelled
-        if (req.app.get('io')) {
-            req.app.get('io').emit('booking_cancelled', { bookingId: booking._id.toString() });
+        // Broadcast cancellation across all channels (client, driver, partner)
+        const io = req.app.get('io') || ioInstance;
+        if (io) {
+            io.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString(), status: 'Cancelled' });
+            io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+
+            if (booking.userId) {
+                io.to(booking.userId).emit('booking_cancelled', { bookingId: booking._id.toString(), status: 'Cancelled' });
+                io.to(booking.userId).emit('booking_updated', booking);
+            }
+
+            if (booking.driverId) {
+                io.to(booking.driverId).emit('booking_cancelled', { bookingId: booking._id.toString(), status: 'Cancelled' });
+                io.to(booking.driverId).emit('booking_updated', booking);
+            }
+
+            if (booking.partnerId) {
+                io.to(`partner_${booking.partnerId}`).emit('booking_cancelled', { bookingId: booking._id.toString(), status: 'Cancelled' });
+                io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
+            }
+
+            io.to('drivers_room').emit('booking_cancelled', { bookingId: booking._id.toString() });
+            io.emit('booking_cancelled', { bookingId: booking._id.toString(), status: 'Cancelled' });
         }
 
-        if (booking.driverId) {
-            const { sendPushNotification } = require('../utils/firebase');
+        const { sendPushNotification } = require('../utils/firebase');
+        if (isDriver && booking.userId) {
+            sendPushNotification(
+                booking.userId,
+                "Ride Cancelled ❌",
+                `Your driver has cancelled the ride request for ${booking.itemName}.`,
+                { type: 'booking_cancelled', bookingId: booking._id.toString() }
+            );
+        } else if (booking.driverId) {
             sendPushNotification(
                 booking.driverId,
                 "Ride Cancelled ❌",
-                "The client has cancelled the ride request.",
+                `The ride request for ${booking.itemName} was cancelled.`,
                 { type: 'booking_cancelled', bookingId: booking._id.toString() }
             );
         }
