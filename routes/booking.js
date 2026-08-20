@@ -2644,10 +2644,13 @@ router.delete('/:id', async (req, res) => {
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: "Booking not found" });
 
-        // Security check: Only admin OR the booking owner can cancel
+        // Security check: Only admin, booking owner, or the assigned driver/partner can cancel
         const isOwner = authUser._id.toString() === booking.userId;
         const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
-        if (!isAdmin && !isOwner) {
+        const isDriver = booking.driverId && authUser._id.toString() === booking.driverId.toString();
+        const isPartner = booking.partnerId && authUser._id.toString() === booking.partnerId.toString();
+        
+        if (!isAdmin && !isOwner && !isDriver && !isPartner) {
             return res.status(403).json({ message: "Forbidden. You do not have permission to cancel this booking." });
         }
 
