@@ -12,7 +12,8 @@ const hotelSchema = new mongoose.Schema({
     amenities: String,
     availableRooms: { type: Number, default: 1 },
     partnerId: { type: String, default: 'Admin' },
-    isApproved: { type: Boolean, default: false }
+    isApproved: { type: Boolean, default: false },
+    isRefundable: { type: Boolean, default: true }
 }, { timestamps: true });
 
 module.exports = mongoose.model('hotel', hotelSchema);

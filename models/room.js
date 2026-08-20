@@ -29,7 +29,8 @@ const roomSchema = new mongoose.Schema({
         count: { type: Number, default: 1 } // Increments per booking on this day
     }],
     isActive: { type: Boolean, default: true }, // 🟢 NEW: Manual availability toggle
-    isApproved: { type: Boolean, default: false } // 🟢 NEW: Superadmin approval status
+    isApproved: { type: Boolean, default: false }, // 🟢 NEW: Superadmin approval status
+    isRefundable: { type: Boolean, default: true } // NEW: Refund policy toggle
 }, { timestamps: true });
 
 roomSchema.pre('save', function() {
