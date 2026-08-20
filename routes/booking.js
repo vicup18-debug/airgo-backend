@@ -779,11 +779,26 @@ const confirmBookingPayment = async (bookingId, reference) => {
         if (ioInstance) {
             // Notify client room
             ioInstance.to(`booking_${booking._id}`).emit('booking_updated', booking);
-            // Notify specific partner (driver)
-            if (booking.partnerId) {
-                ioInstance.to(`partner_${booking.partnerId}`).emit('payment_received', booking);
-                console.log(`📡 WebSocket: payment_received emitted to partner_${booking.partnerId} for booking ${booking._id}`);
+            if (booking.userId) {
+                ioInstance.to(booking.userId).emit('booking_updated', booking);
             }
+
+            // Notify specific driver
+            if (booking.driverId) {
+                ioInstance.to(booking.driverId).emit('booking_updated', booking);
+                ioInstance.to(booking.driverId).emit('payment_received', booking);
+                console.log(`📡 WebSocket: payment_received & booking_updated emitted to driver ${booking.driverId} for booking ${booking._id}`);
+            }
+
+            // Notify specific partner (hotel/fleet owner)
+            if (booking.partnerId) {
+                ioInstance.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
+                ioInstance.to(`partner_${booking.partnerId}`).emit('payment_received', booking);
+                console.log(`📡 WebSocket: payment_received & booking_updated emitted to partner_${booking.partnerId} for booking ${booking._id}`);
+            }
+
+            // Notify general drivers channel
+            ioInstance.to('drivers_room').emit('booking_updated', booking);
         }
 
         // FCM background push — confirms payment to both parties even if app is sleeping
