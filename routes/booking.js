@@ -1,11 +1,13 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const nodemailer = require('nodemailer');
 const PDFDocument = require('pdfkit');
 const jwt = require('jsonwebtoken');
 const User = require('../models/user');
 const Booking = require('../models/booking');
 const Room = require('../models/room'); 
+const Hotel = require('../models/hotel');
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
 const TripPayment = require('../models/tripPayment');
@@ -1250,13 +1252,50 @@ router.post('/', async (req, res) => {
 
         // 🛡️ DYNAMIC INVENTORY ENGINE (Prevents Hotel Overbooking) & PRICE RECALCULATION
         if (itemType === 'hotel') {
-            const selectedRoom = await Room.findById(itemId);
-            if (!selectedRoom) return res.status(404).json({ message: "Room type invalid." });
+            let selectedRoom = null;
+            let hotelDoc = null;
 
-            const rawPrice = typeof selectedRoom.pricePerNight === 'string'
-                ? parseInt(selectedRoom.pricePerNight.replace(/\D/g, ''))
-                : selectedRoom.pricePerNight || 0;
-            const discount = selectedRoom.discountPercentage || 0;
+            // 1. Try finding by Room ID first
+            if (itemId && itemId !== 'apartment-base-room' && mongoose.Types.ObjectId.isValid(itemId)) {
+                selectedRoom = await Room.findById(itemId);
+            }
+
+            // 2. If no Room found, check if itemId is a Hotel document ID
+            if (!selectedRoom && itemId && mongoose.Types.ObjectId.isValid(itemId)) {
+                hotelDoc = await Hotel.findById(itemId);
+                if (hotelDoc) {
+                    // Try finding any room associated with this hotel
+                    selectedRoom = await Room.findOne({ 
+                        $or: [
+                            { hotelName: hotelDoc.name, partnerId: hotelDoc.partnerId },
+                            { partnerId: hotelDoc.partnerId }
+                        ]
+                    });
+                }
+            }
+
+            // 3. Fallback search by hotel name if provided
+            if (!selectedRoom && !hotelDoc && itemName) {
+                const cleanedName = itemName.split(' - ')[0].trim();
+                hotelDoc = await Hotel.findOne({ name: { $regex: new RegExp(`^${cleanedName}$`, 'i') } });
+                if (hotelDoc) {
+                    selectedRoom = await Room.findOne({ 
+                        $or: [
+                            { hotelName: hotelDoc.name, partnerId: hotelDoc.partnerId },
+                            { partnerId: hotelDoc.partnerId }
+                        ]
+                    });
+                }
+            }
+
+            if (!selectedRoom && !hotelDoc) {
+                return res.status(404).json({ message: "Room type invalid." });
+            }
+
+            const rawPrice = typeof (selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight) === 'string'
+                ? parseInt((selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight).toString().replace(/\D/g, ''))
+                : (selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight) || 0;
+            const discount = (selectedRoom ? selectedRoom.discountPercentage : hotelDoc.discountPercentage) || 0;
             const discountedRate = Math.round(rawPrice * (1 - discount / 100));
             // Add 11% processing fee payable by client (charged only on the first day for <= 3 days, or on the first two days for > 3 days)
             const processingFeeDays = activeDays > 3 ? 2 : 1;
@@ -1264,39 +1303,44 @@ router.post('/', async (req, res) => {
             const roomCost = discountedRate * activeDays;
             computedPrice = roomCost + processingFee;
 
-            const startStr = checkIn.split('T')[0];
-            const endStr = checkOut.split('T')[0];
-            let d = new Date(startStr + 'T00:00:00.000Z');
-            const endD = new Date(endStr + 'T00:00:00.000Z');
-            let requestedDates = [];
+            if (selectedRoom) {
+                const startStr = checkIn.split('T')[0];
+                const endStr = checkOut.split('T')[0];
+                let d = new Date(startStr + 'T00:00:00.000Z');
+                const endD = new Date(endStr + 'T00:00:00.000Z');
+                let requestedDates = [];
 
-            while (d < endD) {
-                requestedDates.push(d.toISOString().split('T')[0]);
-                d.setUTCDate(d.getUTCDate() + 1);
-            }
-
-            // ATOMIC CHECK: Verify room allocation state day-by-day
-            for (let day of requestedDates) {
-                const dayMatch = selectedRoom.bookedDates.find(b => b.date === day);
-                const currentBookedCount = dayMatch ? dayMatch.count : 0;
-
-                if (currentBookedCount >= selectedRoom.totalAllocated) {
-                    return res.status(400).json({
-                        message: `Overbooking alert: The ${selectedRoom.name} is completely sold out on ${day}.`
-                    });
+                while (d < endD) {
+                    requestedDates.push(d.toISOString().split('T')[0]);
+                    d.setUTCDate(d.getUTCDate() + 1);
                 }
-            }
 
-            // UPDATE MATRIX: Increment the daily tracking!
-            for (let day of requestedDates) {
-                const dayIndex = selectedRoom.bookedDates.findIndex(b => b.date === day);
-                if (dayIndex > -1) {
-                    selectedRoom.bookedDates[dayIndex].count += 1;
-                } else {
-                    selectedRoom.bookedDates.push({ date: day, count: 1 });
+                // ATOMIC CHECK: Verify room allocation state day-by-day
+                for (let day of requestedDates) {
+                    const dayMatch = (selectedRoom.bookedDates || []).find(b => b.date === day);
+                    const currentBookedCount = dayMatch ? dayMatch.count : 0;
+
+                    if (currentBookedCount >= (selectedRoom.totalAllocated || 1)) {
+                        return res.status(400).json({
+                            message: `Overbooking alert: The ${selectedRoom.name || 'selected property'} is completely sold out on ${day}.`
+                        });
+                    }
                 }
+
+                // UPDATE MATRIX: Increment the daily tracking!
+                if (!Array.isArray(selectedRoom.bookedDates)) {
+                    selectedRoom.bookedDates = [];
+                }
+                for (let day of requestedDates) {
+                    const dayIndex = selectedRoom.bookedDates.findIndex(b => b.date === day);
+                    if (dayIndex > -1) {
+                        selectedRoom.bookedDates[dayIndex].count += 1;
+                    } else {
+                        selectedRoom.bookedDates.push({ date: day, count: 1 });
+                    }
+                }
+                await selectedRoom.save();
             }
-            await selectedRoom.save();
         } else if (itemType === 'car') {
             if (itemId !== 'airgo_direct') {
                 const selectedCar = await Car.findById(itemId);
