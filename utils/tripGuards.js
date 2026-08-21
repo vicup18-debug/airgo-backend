@@ -103,10 +103,17 @@ async function getClientBidBlockReason(userId, options = {}) {
         return 'You have an active price negotiation. Resolve it before starting a new ride request.';
     }
 
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
     const awaitingTrip = await Booking.findOne({
         userId,
         itemType: 'car',
         status: { $in: [...AWAITING_TRIP_STATUSES, 'Pending Escrow'] },
+        // Only block if the booking is recent (created within the last 2 hours for Pending Escrow)
+        $or: [
+            { status: { $in: AWAITING_TRIP_STATUSES } },
+            { status: 'Pending Escrow', createdAt: { $gte: twoHoursAgo } }
+        ],
         ...bookingExclude
     });
     if (awaitingTrip) {
