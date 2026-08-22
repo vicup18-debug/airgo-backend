@@ -61,7 +61,7 @@ router.get('/all-admin', async (req, res) => {
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
 router.post('/', authMiddleware, async (req, res) => {
     try {
-        const { partnerId, hotelName, hotelAddress, city, state, country, name, netPrice, totalAllocated, amenities, description, image, images, previewImage } = req.body;
+        const { partnerId, hotelName, hotelAddress, city, state, country, name, netPrice, totalAllocated, amenities, description, image, images, previewImage, isRefundable } = req.body;
         
         if (!partnerId || !netPrice || !totalAllocated) {
             return res.status(400).json({ error: 'Missing required fields: partnerId, netPrice, or totalAllocated.' });
@@ -70,6 +70,7 @@ router.post('/', authMiddleware, async (req, res) => {
         // Commented out standard 10% platform markup/commission: Math.round(Number(netPrice) * 1.10)
         const calculatedPricePerNight = Number(netPrice);
         const finalHotelName = hotelName || 'Premium Hotel';
+        const finalIsRefundable = isRefundable !== undefined ? (isRefundable === true || isRefundable === 'true') : true;
 
         const newRoom = new Room({
             partnerId,
@@ -87,7 +88,8 @@ router.post('/', authMiddleware, async (req, res) => {
             description,
             image: image || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
             images: images && images.length > 0 && images[0] !== '' ? images : ['https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80'],
-            previewImage: previewImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80'
+            previewImage: previewImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80',
+            isRefundable: finalIsRefundable
         });
 
         const savedRoom = await newRoom.save();
@@ -108,15 +110,19 @@ router.post('/', authMiddleware, async (req, res) => {
                 amenities: amenities || '',
                 availableRooms: Number(totalAllocated) || 1,
                 partnerId: partnerId,
-                isApproved: false
+                isApproved: false,
+                isRefundable: finalIsRefundable
             });
             await newHotel.save();
         } else {
             // Update hotel's pricePerNight if this new room has a lower price
             if (calculatedPricePerNight < existingHotel.pricePerNight) {
                 existingHotel.pricePerNight = calculatedPricePerNight;
-                await existingHotel.save();
             }
+            if (isRefundable !== undefined) {
+                existingHotel.isRefundable = finalIsRefundable;
+            }
+            await existingHotel.save();
         }
 
         const io = req.app.get('io');
@@ -173,6 +179,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
         if (req.body.images !== undefined) updates.images = req.body.images;
         if (req.body.previewImage !== undefined) updates.previewImage = req.body.previewImage;
         if (req.body.isActive !== undefined) updates.isActive = req.body.isActive === true || req.body.isActive === 'true';
+        if (req.body.isRefundable !== undefined) updates.isRefundable = req.body.isRefundable === true || req.body.isRefundable === 'true';
 
         const updatedRoom = await Room.findByIdAndUpdate(req.params.id, updates, { new: true });
         
@@ -197,6 +204,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
                 if (updates.state) hotel.state = updates.state;
                 if (updates.image) hotel.image = updates.image;
                 if (updates.description) hotel.description = updates.description;
+                if (updates.isRefundable !== undefined) hotel.isRefundable = updates.isRefundable;
                 await hotel.save();
             }
         }
