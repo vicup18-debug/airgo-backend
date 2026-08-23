@@ -37,4 +37,6 @@ const rideRequestSchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }
 });
 
+rideRequestSchema.index({ pickupCoords: '2dsphere' });
+
 module.exports = mongoose.models.RideRequest || mongoose.model('RideRequest', rideRequestSchema);

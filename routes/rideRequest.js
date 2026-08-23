@@ -83,26 +83,47 @@ router.post('/', async (req, res) => {
             pickupCoords: parsedPickupCoords
         });
 
+function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
+    const R = 6371; // Earth radius in km
+    const toRad = deg => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+}
+
         const savedRequest = await newRideRequest.save();
 
-        // Find online drivers within 5,000 meters (5km)
+        // 🎯 STAGE 1: Pure Mathematical Haversine 5km Proximity Filtering
         let nearbyDrivers = [];
-        if (parsedPickupCoords) {
+        if (parsedPickupCoords && Array.isArray(parsedPickupCoords.coordinates) && parsedPickupCoords.coordinates.length === 2) {
+            const [pickupLon, pickupLat] = parsedPickupCoords.coordinates;
             try {
-                nearbyDrivers = await User.find({
+                // Fetch all online drivers
+                const onlineDrivers = await User.find({
                     role: 'driver',
-                    isOnline: true,
-                    currentLocation: {
-                        $near: {
-                            $geometry: {
-                                type: 'Point',
-                                coordinates: parsedPickupCoords.coordinates
-                            },
-                            $maxDistance: 5000 // 5,000 meters
-                        }
-                    }
+                    isOnline: true
                 });
-                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers within 5km.`);
+
+                // Strictly filter only drivers located <= 5.0 km from the client
+                nearbyDrivers = onlineDrivers.filter(driver => {
+                    if (!driver.currentLocation || !Array.isArray(driver.currentLocation.coordinates) || driver.currentLocation.coordinates.length < 2) {
+                        return false;
+                    }
+                    const [dLon, dLat] = driver.currentLocation.coordinates;
+                    // Ignore empty or default [0, 0] coordinates
+                    if (dLon === 0 && dLat === 0) return false;
+
+                    const distKm = calculateHaversineDistanceKm(pickupLat, pickupLon, dLat, dLon);
+                    console.log(`📏 Proximity check: Driver ${driver.name} (${driver._id}) is ${distKm.toFixed(2)}km from pickup.`);
+                    return distKm <= 5.0; // Strictly 5.0 km or less
+                });
+
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers strictly within 5km.`);
             } catch (queryErr) {
                 console.error("Proximity query error:", queryErr);
             }
@@ -187,7 +208,7 @@ router.post('/', async (req, res) => {
     }
 });
 
-// 🟢 2. GET: Retrieve Available Ride Requests (for drivers/partners)
+// 🟢 2. GET: Retrieve Available Ride Requests (for drivers/partners with strict 5km filter)
 router.get('/available', async (req, res) => {
     try {
         const user = await getAuthUser(req);
@@ -200,13 +221,29 @@ router.get('/available', async (req, res) => {
         }
 
         const query = { status: 'pending' };
-        if (user.city) {
-            query.$or = [
-                { city: { $regex: new RegExp('^' + user.city + '$', 'i') } },
-                { city: { $in: [null, ''] } }
-            ];
-        }
         const requests = await RideRequest.find(query).sort({ createdAt: -1 });
+
+        // If requester is a driver, enforce 5.0 km radius based on driver's live GPS coordinates
+        if (user.role === 'driver') {
+            if (user.currentLocation && Array.isArray(user.currentLocation.coordinates) && user.currentLocation.coordinates.length === 2) {
+                const [driverLon, driverLat] = user.currentLocation.coordinates;
+                if (driverLon !== 0 || driverLat !== 0) {
+                    const filteredRequests = requests.filter(reqDoc => {
+                        if (!reqDoc.pickupCoords || !Array.isArray(reqDoc.pickupCoords.coordinates) || reqDoc.pickupCoords.coordinates.length < 2) {
+                            return false;
+                        }
+                        const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
+                        if (pLon === 0 && pLat === 0) return false;
+                        const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
+                        return distKm <= 5.0;
+                    });
+                    return res.status(200).json(filteredRequests);
+                }
+            }
+            // If driver has no live coordinates yet, return empty list to protect proximity integrity
+            return res.status(200).json([]);
+        }
+
         res.status(200).json(requests);
     } catch (error) {
         console.error("Error fetching available ride requests:", error);
