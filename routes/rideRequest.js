@@ -118,37 +118,23 @@ router.post('/', async (req, res) => {
                     console.log(`📡 WebSocket: Sniper dispatched ride request to driver room: ${driverRoom}`);
                 });
             } else {
-                // Fallback to city-wide or general channel broadcast
-                const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
-                if (reqCity) {
-                    io.to(`drivers_${reqCity}`).emit('new_booking_request', savedRequest);
-                    console.log(`📡 WebSocket: No nearby drivers. Fallback broadcast to drivers_${reqCity} for ${savedRequest._id}`);
-                } else {
-                    io.to('drivers_room').emit('new_booking_request', savedRequest);
-                    console.log(`📡 WebSocket: No nearby drivers. Fallback broadcast to drivers_room for ${savedRequest._id}`);
-                }
+                // No nearby drivers found — do NOT broadcast globally.
+                // Log it and let the client know via their own socket room.
+                console.log(`📡 WebSocket: No drivers within 5km for ride request ${savedRequest._id}. Request saved but not broadcast.`);
+                const clientRoom = clientUserId.toString();
+                io.to(clientRoom).emit('no_drivers_nearby', {
+                    rideRequestId: savedRequest._id,
+                    message: 'No drivers are currently available within 5km of your location. Your request has been saved and drivers will be notified as they come online near you.'
+                });
             }
         }
 
         // Broadcast FCM Push Notifications in the background (fail-safe)
-        if (messaging) {
+        if (messaging && nearbyDrivers.length > 0) {
             (async () => {
                 try {
-                    let targetDrivers = [];
-                    if (nearbyDrivers.length > 0) {
-                        targetDrivers = nearbyDrivers;
-                    } else {
-                        // Fallback: Query all online drivers in the city or general
-                        const reqCity = savedRequest.city ? savedRequest.city.toLowerCase().trim() : '';
-                        const query = { role: 'driver', isOnline: true };
-                        if (reqCity) {
-                            query.city = new RegExp(`^${reqCity}$`, 'i');
-                        }
-                        targetDrivers = await User.find(query);
-                    }
-
-                    // Extract tokens
-                    const tokens = targetDrivers
+                    // Only send FCM push to the nearby drivers found by $near query
+                    const tokens = nearbyDrivers
                         .map(d => d.fcmToken)
                         .filter(token => typeof token === 'string' && token.trim().length > 0);
 
@@ -182,7 +168,7 @@ router.post('/', async (req, res) => {
                             tokens: tokens
                         };
                         const response = await messaging.sendEachForMulticast(payload);
-                        console.log(`📡 FCM Push: Successfully sent ${response.successCount} notifications (${response.failureCount} failed).`);
+                        console.log(`📡 FCM Push: Sent to ${nearbyDrivers.length} nearby drivers — ${response.successCount} delivered, ${response.failureCount} failed.`);
                     }
                 } catch (pushErr) {
                     console.error("❌ FCM Push Alert Error:", pushErr);
