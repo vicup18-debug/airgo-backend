@@ -53,12 +53,16 @@ const broadcastBookingUpdate = (req, booking) => {
         const io = req ? req.app.get('io') : ioInstance;
         if (io) {
             io.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            if (booking.userId) {
+                io.to(booking.userId.toString()).emit('booking_updated', booking);
+            }
             if (booking.partnerId) {
                 io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
             }
             if (booking.driverId) {
-                io.to(booking.driverId).emit('booking_updated', booking);
+                io.to(booking.driverId.toString()).emit('booking_updated', booking);
             }
+            io.to('drivers_room').emit('booking_updated', booking);
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
 
@@ -779,16 +783,21 @@ const confirmBookingPayment = async (bookingId, reference) => {
         await notifyPartnerOfBooking(booking);
 
         if (ioInstance) {
-            // Notify client room
+            // Notify booking specific room
             ioInstance.to(`booking_${booking._id}`).emit('booking_updated', booking);
+            ioInstance.to(`booking_${booking._id}`).emit('payment_received', booking);
+
+            // Notify client room
             if (booking.userId) {
-                ioInstance.to(booking.userId).emit('booking_updated', booking);
+                ioInstance.to(booking.userId.toString()).emit('booking_updated', booking);
+                ioInstance.to(booking.userId.toString()).emit('payment_received', booking);
+                console.log(`📡 WebSocket: payment_received & booking_updated emitted to client ${booking.userId} for booking ${booking._id}`);
             }
 
             // Notify specific driver
             if (booking.driverId) {
-                ioInstance.to(booking.driverId).emit('booking_updated', booking);
-                ioInstance.to(booking.driverId).emit('payment_received', booking);
+                ioInstance.to(booking.driverId.toString()).emit('booking_updated', booking);
+                ioInstance.to(booking.driverId.toString()).emit('payment_received', booking);
                 console.log(`📡 WebSocket: payment_received & booking_updated emitted to driver ${booking.driverId} for booking ${booking._id}`);
             }
 
@@ -801,6 +810,7 @@ const confirmBookingPayment = async (bookingId, reference) => {
 
             // Notify general drivers channel
             ioInstance.to('drivers_room').emit('booking_updated', booking);
+            ioInstance.to('drivers_room').emit('payment_received', booking);
         }
 
         // FCM background push — confirms payment to both parties even if app is sleeping
