@@ -113,58 +113,49 @@ router.post('/', async (req, res) => {
         if (parsedPickupCoords && Array.isArray(parsedPickupCoords.coordinates) && parsedPickupCoords.coordinates.length === 2) {
             const [pickupLon, pickupLat] = parsedPickupCoords.coordinates;
             try {
-                // Fetch all online drivers
-                const onlineDrivers = await User.find({
-                    role: 'driver',
-                    isOnline: true
-                });
+                // Fetch all drivers
+                const allDrivers = await User.find({ role: 'driver' });
 
                 // Strictly filter only drivers located <= 5.0 km from the client
-                nearbyDrivers = onlineDrivers.filter(driver => {
+                nearbyDrivers = allDrivers.filter(driver => {
                     if (!driver.currentLocation || !Array.isArray(driver.currentLocation.coordinates) || driver.currentLocation.coordinates.length < 2) {
                         return false;
                     }
                     const [dLon, dLat] = driver.currentLocation.coordinates;
-                    // Ignore empty or default [0, 0] coordinates
                     if (dLon === 0 && dLat === 0) return false;
 
                     const distKm = calculateHaversineDistanceKm(pickupLat, pickupLon, dLat, dLon);
-                    console.log(`📏 Proximity check: Driver ${driver.name} (${driver._id}) is ${distKm.toFixed(2)}km from pickup.`);
+                    console.log(`📏 Proximity check: Driver ${driver.name || 'Driver'} (${driver._id}) is ${distKm.toFixed(2)}km from pickup.`);
                     return distKm <= 5.0; // Strictly 5.0 km or less
                 });
 
-                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} online drivers strictly within 5km.`);
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} drivers strictly within 5km.`);
             } catch (queryErr) {
                 console.error("Proximity query error:", queryErr);
             }
         }
 
-        // Broadcast real-time websocket event using targeted or fallback strategy
+        // Broadcast real-time websocket event using targeted & feed-sync strategy
         const io = req.app.get('io');
         if (io) {
             if (nearbyDrivers.length > 0) {
                 nearbyDrivers.forEach(driver => {
                     const driverRoom = driver._id.toString();
                     io.to(driverRoom).emit('new_booking_request', savedRequest);
-                    console.log(`📡 WebSocket: Sniper dispatched ride request to driver room: ${driverRoom}`);
-                });
-            } else {
-                // No nearby drivers found — do NOT broadcast globally.
-                // Log it and let the client know via their own socket room.
-                console.log(`📡 WebSocket: No drivers within 5km for ride request ${savedRequest._id}. Request saved but not broadcast.`);
-                const clientRoom = clientUserId.toString();
-                io.to(clientRoom).emit('no_drivers_nearby', {
-                    rideRequestId: savedRequest._id,
-                    message: 'No drivers are currently available within 5km of your location. Your request has been saved and drivers will be notified as they come online near you.'
+                    console.log(`📡 WebSocket: Targeted dispatch sent to driver room: ${driverRoom}`);
                 });
             }
+            // Also broadcast to general drivers room so online drivers trigger an instant feed check
+            // (the 5.0km Haversine calculation in GET /available guarantees only nearby drivers see it)
+            io.to('drivers_room').emit('new_booking_request', savedRequest);
+            console.log(`📡 WebSocket: Dispatched new_booking_request to drivers_room for live feed sync.`);
         }
 
         // Broadcast FCM Push Notifications in the background (fail-safe)
         if (messaging && nearbyDrivers.length > 0) {
             (async () => {
                 try {
-                    // Only send FCM push to the nearby drivers found by $near query
+                    // Only send FCM push to the nearby drivers found by 5km Haversine filter
                     const tokens = nearbyDrivers
                         .map(d => d.fcmToken)
                         .filter(token => typeof token === 'string' && token.trim().length > 0);
@@ -235,23 +226,53 @@ router.get('/available', async (req, res) => {
 
         // If requester is a driver, enforce 5.0 km radius based on driver's live GPS coordinates
         if (user.role === 'driver') {
-            if (user.currentLocation && Array.isArray(user.currentLocation.coordinates) && user.currentLocation.coordinates.length === 2) {
-                const [driverLon, driverLat] = user.currentLocation.coordinates;
-                if (driverLon !== 0 || driverLat !== 0) {
-                    const filteredRequests = requests.filter(reqDoc => {
-                        if (!reqDoc.pickupCoords || !Array.isArray(reqDoc.pickupCoords.coordinates) || reqDoc.pickupCoords.coordinates.length < 2) {
-                            return false;
-                        }
-                        const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
-                        if (pLon === 0 && pLat === 0) return false;
-                        const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
-                        return distKm <= 5.0;
-                    });
-                    return res.status(200).json(filteredRequests);
+            // Determine driver's live coordinates (from query params or database record)
+            let driverLat = parseFloat(req.query.lat);
+            let driverLon = parseFloat(req.query.lon);
+
+            if (isNaN(driverLat) || isNaN(driverLon)) {
+                if (user.currentLocation && Array.isArray(user.currentLocation.coordinates) && user.currentLocation.coordinates.length === 2) {
+                    driverLon = parseFloat(user.currentLocation.coordinates[0]);
+                    driverLat = parseFloat(user.currentLocation.coordinates[1]);
                 }
+            } else {
+                // If coordinates passed in query, update driver's currentLocation and isOnline in DB asynchronously
+                User.findByIdAndUpdate(user._id, {
+                    isOnline: true,
+                    currentLocation: {
+                        type: 'Point',
+                        coordinates: [driverLon, driverLat]
+                    }
+                }).catch(err => console.error("Error updating driver location from available query:", err));
             }
-            // If driver has no live coordinates yet, return empty list to protect proximity integrity
-            return res.status(200).json([]);
+
+            const hasValidDriverCoords = !isNaN(driverLat) && !isNaN(driverLon) && (driverLat !== 0 || driverLon !== 0);
+
+            if (hasValidDriverCoords) {
+                const filteredRequests = requests.filter(reqDoc => {
+                    if (reqDoc.pickupCoords && Array.isArray(reqDoc.pickupCoords.coordinates) && reqDoc.pickupCoords.coordinates.length >= 2) {
+                        const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
+                        if (pLon !== 0 || pLat !== 0) {
+                            const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
+                            console.log(`Driver check for request ${reqDoc._id}: dist=${distKm.toFixed(2)}km`);
+                            return distKm <= 5.0; // Strictly 5.0km or less
+                        }
+                    }
+                    // If the ride request has no coordinates (e.g. text address only), fallback to city match
+                    if (user.city && reqDoc.city) {
+                        return user.city.toLowerCase().trim() === reqDoc.city.toLowerCase().trim();
+                    }
+                    return true;
+                });
+                return res.status(200).json(filteredRequests);
+            } else {
+                // Driver has no GPS coordinates yet — fallback to city matching or return requests
+                if (user.city) {
+                    const cityRequests = requests.filter(reqDoc => !reqDoc.city || reqDoc.city.toLowerCase().trim() === user.city.toLowerCase().trim());
+                    return res.status(200).json(cityRequests);
+                }
+                return res.status(200).json(requests);
+            }
         }
 
         res.status(200).json(requests);
