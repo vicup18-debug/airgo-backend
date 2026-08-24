@@ -135,23 +135,17 @@ router.post('/', async (req, res) => {
             }
         }
 
-        // Broadcast real-time websocket event using targeted & feed-sync strategy
+        // Broadcast real-time websocket event ONLY to nearby drivers within 5.0km
         const io = req.app.get('io');
-        if (io) {
-            if (nearbyDrivers.length > 0) {
-                nearbyDrivers.forEach(driver => {
-                    const driverRoom = driver._id.toString();
-                    io.to(driverRoom).emit('new_booking_request', savedRequest);
-                    console.log(`📡 WebSocket: Targeted dispatch sent to driver room: ${driverRoom}`);
-                });
-            }
-            // Also broadcast to general drivers room so online drivers trigger an instant feed check
-            // (the 5.0km Haversine calculation in GET /available guarantees only nearby drivers see it)
-            io.to('drivers_room').emit('new_booking_request', savedRequest);
-            console.log(`📡 WebSocket: Dispatched new_booking_request to drivers_room for live feed sync.`);
+        if (io && nearbyDrivers.length > 0) {
+            nearbyDrivers.forEach(driver => {
+                const driverRoom = driver._id.toString();
+                io.to(driverRoom).emit('new_booking_request', savedRequest);
+                console.log(`📡 WebSocket: Sniper dispatched ride request to nearby driver room: ${driverRoom}`);
+            });
         }
 
-        // Broadcast FCM Push Notifications in the background (fail-safe)
+        // Broadcast FCM Push Notifications in the background ONLY to nearby drivers
         if (messaging && nearbyDrivers.length > 0) {
             (async () => {
                 try {
@@ -209,7 +203,7 @@ router.post('/', async (req, res) => {
     }
 });
 
-// 🟢 2. GET: Retrieve Available Ride Requests (for drivers/partners with strict 5km filter)
+// 🟢 2. GET: Retrieve Available Ride Requests (Strict Pure Haversine 5.0km Filter)
 router.get('/available', async (req, res) => {
     try {
         const user = await getAuthUser(req);
@@ -224,7 +218,7 @@ router.get('/available', async (req, res) => {
         const query = { status: 'pending' };
         const requests = await RideRequest.find(query).sort({ createdAt: -1 });
 
-        // If requester is a driver, enforce 5.0 km radius based on driver's live GPS coordinates
+        // If requester is a driver, enforce STRICT 5.0 km radius based on driver's live GPS coordinates
         if (user.role === 'driver') {
             // Determine driver's live coordinates (from query params or database record)
             let driverLat = parseFloat(req.query.lat);
@@ -254,24 +248,16 @@ router.get('/available', async (req, res) => {
                         const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
                         if (pLon !== 0 || pLat !== 0) {
                             const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
-                            console.log(`Driver check for request ${reqDoc._id}: dist=${distKm.toFixed(2)}km`);
+                            console.log(`📏 Driver Proximity Check (${reqDoc._id}): ${distKm.toFixed(2)}km`);
                             return distKm <= 5.0; // Strictly 5.0km or less
                         }
                     }
-                    // If the ride request has no coordinates (e.g. text address only), fallback to city match
-                    if (user.city && reqDoc.city) {
-                        return user.city.toLowerCase().trim() === reqDoc.city.toLowerCase().trim();
-                    }
-                    return true;
+                    return false; // Exclude if pickup coordinates cannot be verified
                 });
                 return res.status(200).json(filteredRequests);
             } else {
-                // Driver has no GPS coordinates yet — fallback to city matching or return requests
-                if (user.city) {
-                    const cityRequests = requests.filter(reqDoc => !reqDoc.city || reqDoc.city.toLowerCase().trim() === user.city.toLowerCase().trim());
-                    return res.status(200).json(cityRequests);
-                }
-                return res.status(200).json(requests);
+                // If driver has no verified GPS coordinates, return empty list to protect proximity integrity
+                return res.status(200).json([]);
             }
         }
 
