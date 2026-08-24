@@ -29,6 +29,29 @@ async function getAuthUser(req) {
     }
 }
 
+// 🌍 Pure Mathematical Haversine Distance Calculator (km)
+function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
+    const lat1Num = parseFloat(lat1);
+    const lon1Num = parseFloat(lon1);
+    const lat2Num = parseFloat(lat2);
+    const lon2Num = parseFloat(lon2);
+
+    if (isNaN(lat1Num) || isNaN(lon1Num) || isNaN(lat2Num) || isNaN(lon2Num)) {
+        return Infinity;
+    }
+
+    const R = 6371; // Earth radius in km
+    const toRad = deg => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2Num - lat1Num);
+    const dLon = toRad(lon2Num - lon1Num);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1Num)) * Math.cos(toRad(lat2Num)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+}
+
 // 🟢 1. POST: Create a RideRequest (Client initiates "Where to?")
 router.post('/', async (req, res) => {
     try {
@@ -82,19 +105,6 @@ router.post('/', async (req, res) => {
             status: 'pending',
             pickupCoords: parsedPickupCoords
         });
-
-function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
-    const R = 6371; // Earth radius in km
-    const toRad = deg => (deg * Math.PI) / 180;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-        Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
-}
 
         const savedRequest = await newRideRequest.save();
 
