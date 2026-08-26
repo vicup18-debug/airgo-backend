@@ -379,7 +379,160 @@ router.get('/export', async (req, res) => {
     }
 });
 
-// 🟢 6. POST /api/newsletter/broadcast - Admin Send Broadcast Campaign
+// 👥 Helper to resolve recipients based on target audience
+async function getAudienceRecipients(targetAudience = 'everyone') {
+    const emailMap = new Map(); // normalized email -> recipient details
+
+    // 1. DRIVERS
+    if (targetAudience === 'driver' || targetAudience === 'everyone') {
+        try {
+            const drivers = await User.find({ role: 'driver', isActive: { $ne: false } }).select('name email');
+            drivers.forEach(d => {
+                if (d.email && d.email.includes('@')) {
+                    const norm = d.email.toLowerCase().trim();
+                    if (!emailMap.has(norm)) {
+                        emailMap.set(norm, { 
+                            email: norm, 
+                            name: d.name || 'Driver Partner', 
+                            segment: 'Driver', 
+                            type: 'user', 
+                            id: d._id 
+                        });
+                    }
+                }
+            });
+        } catch (e) {
+            console.error("Error querying drivers for broadcast:", e.message);
+        }
+    }
+
+    // 2. HOTEL & APARTMENT OWNERS / PARTNERS
+    if (targetAudience === 'hotel' || targetAudience === 'everyone') {
+        try {
+            const hotelPartners = await User.find({
+                role: 'partner',
+                $or: [
+                    { partnerType: { $in: ['hotel', 'apartment'] } },
+                    { partnerType: { $exists: false } },
+                    { partnerType: 'none' },
+                    { partnerType: '' }
+                ],
+                isActive: { $ne: false }
+            }).select('name businessName email');
+            
+            hotelPartners.forEach(p => {
+                if (p.email && p.email.includes('@')) {
+                    const norm = p.email.toLowerCase().trim();
+                    if (!emailMap.has(norm)) {
+                        emailMap.set(norm, { 
+                            email: norm, 
+                            name: p.businessName || p.name || 'Hotel Partner', 
+                            segment: 'Hotel Owner', 
+                            type: 'user', 
+                            id: p._id 
+                        });
+                    }
+                }
+            });
+        } catch (e) {
+            console.error("Error querying hotel partners for broadcast:", e.message);
+        }
+    }
+
+    // 3. CLIENTS / PASSENGERS
+    if (targetAudience === 'client' || targetAudience === 'everyone') {
+        try {
+            const clients = await User.find({ role: 'client', isActive: { $ne: false } }).select('name email');
+            clients.forEach(c => {
+                if (c.email && c.email.includes('@')) {
+                    const norm = c.email.toLowerCase().trim();
+                    if (!emailMap.has(norm)) {
+                        emailMap.set(norm, { 
+                            email: norm, 
+                            name: c.name || 'Valued Client', 
+                            segment: 'Client', 
+                            type: 'user', 
+                            id: c._id 
+                        });
+                    }
+                }
+            });
+        } catch (e) {
+            console.error("Error querying clients for broadcast:", e.message);
+        }
+    }
+
+    // 4. NEWSLETTER VIP SUBSCRIBERS
+    if (targetAudience === 'newsletter' || targetAudience === 'everyone') {
+        try {
+            const subs = await Newsletter.find({ isActive: true });
+            subs.forEach(s => {
+                if (s.email && s.email.includes('@')) {
+                    const norm = s.email.toLowerCase().trim();
+                    if (!emailMap.has(norm)) {
+                        emailMap.set(norm, { 
+                            email: norm, 
+                            name: 'VIP Member', 
+                            segment: 'Newsletter VIP', 
+                            type: 'newsletter', 
+                            token: s.unsubscribeToken, 
+                            id: s._id 
+                        });
+                    } else if (s.unsubscribeToken) {
+                        // Attach unsubscribe token if existing in map
+                        const existing = emailMap.get(norm);
+                        existing.token = s.unsubscribeToken;
+                    }
+                }
+            });
+        } catch (e) {
+            console.error("Error querying newsletter subscribers for broadcast:", e.message);
+        }
+    }
+
+    return Array.from(emailMap.values());
+}
+
+// 🟢 6. GET /api/newsletter/audience-counts - Admin Fetch Live Segment Counts
+router.get('/audience-counts', async (req, res) => {
+    try {
+        const admin = await getAuthAdmin(req);
+        if (!admin) {
+            return res.status(403).json({ message: "Forbidden. Admin access required." });
+        }
+
+        const [driverCount, hotelCount, clientCount, newsletterCount] = await Promise.all([
+            User.countDocuments({ role: 'driver', isActive: { $ne: false } }),
+            User.countDocuments({ 
+                role: 'partner', 
+                $or: [
+                    { partnerType: { $in: ['hotel', 'apartment'] } },
+                    { partnerType: { $exists: false } },
+                    { partnerType: 'none' },
+                    { partnerType: '' }
+                ], 
+                isActive: { $ne: false } 
+            }),
+            User.countDocuments({ role: 'client', isActive: { $ne: false } }),
+            Newsletter.countDocuments({ isActive: true })
+        ]);
+
+        const everyoneRecipients = await getAudienceRecipients('everyone');
+
+        res.status(200).json({
+            everyone: everyoneRecipients.length,
+            driver: driverCount,
+            hotel: hotelCount,
+            client: clientCount,
+            newsletter: newsletterCount
+        });
+    } catch (error) {
+        console.error("Error fetching audience counts:", error);
+        res.status(500).json({ message: "Error calculating audience counts" });
+    }
+});
+
+// 🟢 7. POST /api/newsletter/broadcast - Admin Send Broadcast Campaign by Audience
 router.post('/broadcast', async (req, res) => {
     try {
         const admin = await getAuthAdmin(req);
@@ -387,7 +540,7 @@ router.post('/broadcast', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Admin access required." });
         }
 
-        const { subject, headline, bodyText, ctaText, ctaLink, promoCode, testEmail } = req.body;
+        const { subject, headline, bodyText, ctaText, ctaLink, promoCode, targetAudience = 'everyone', testEmail } = req.body;
 
         if (!subject || !bodyText) {
             return res.status(400).json({ message: "Subject and body text are required." });
@@ -421,10 +574,10 @@ router.post('/broadcast', async (req, res) => {
             }
         }
 
-        // Case B: Mass broadcast to all active subscribers
-        const activeSubscribers = await Newsletter.find({ isActive: true });
-        if (activeSubscribers.length === 0) {
-            return res.status(400).json({ message: "No active subscribers found to broadcast to." });
+        // Case B: Segmented broadcast
+        const recipients = await getAudienceRecipients(targetAudience);
+        if (recipients.length === 0) {
+            return res.status(400).json({ message: `No active recipients found for audience segment: '${targetAudience}'.` });
         }
 
         let sentCount = 0;
@@ -432,11 +585,12 @@ router.post('/broadcast', async (req, res) => {
 
         // Process in background batches to prevent blocking the HTTP worker
         setImmediate(async () => {
-            console.log(`📢 Starting Newsletter Broadcast '${subject}' to ${activeSubscribers.length} subscribers...`);
+            console.log(`📢 Starting Targeted Broadcast (${targetAudience}) '${subject}' to ${recipients.length} recipients...`);
             
-            for (const sub of activeSubscribers) {
+            for (const recipient of recipients) {
                 try {
-                    const unsubscribeUrl = `${backendBaseUrl}/api/newsletter/unsubscribe/${sub.unsubscribeToken}`;
+                    const token = recipient.token || 'user-pref';
+                    const unsubscribeUrl = `${backendBaseUrl}/api/newsletter/unsubscribe/${token}`;
                     const html = buildBroadcastEmailHtml({
                         headline: headline || subject,
                         bodyText,
@@ -447,7 +601,7 @@ router.post('/broadcast', async (req, res) => {
                     });
 
                     const ok = await sendEmail({
-                        to: sub.email,
+                        to: recipient.email,
                         subject: subject,
                         html,
                         text: `${headline || subject}\n\n${bodyText}`
@@ -455,8 +609,9 @@ router.post('/broadcast', async (req, res) => {
 
                     if (ok) {
                         sentCount++;
-                        sub.lastEmailSentAt = new Date();
-                        await sub.save();
+                        if (recipient.type === 'newsletter') {
+                            await Newsletter.findByIdAndUpdate(recipient.id, { lastEmailSentAt: new Date() });
+                        }
                     } else {
                         failedCount++;
                     }
@@ -465,16 +620,25 @@ router.post('/broadcast', async (req, res) => {
                     await new Promise(resolve => setTimeout(resolve, 50));
                 } catch (subErr) {
                     failedCount++;
-                    console.error(`Broadcast error for ${sub.email}:`, subErr.message);
+                    console.error(`Broadcast error for ${recipient.email}:`, subErr.message);
                 }
             }
 
-            console.log(`✅ Broadcast complete: ${sentCount} sent, ${failedCount} failed out of ${activeSubscribers.length}.`);
+            console.log(`✅ Broadcast complete for ${targetAudience}: ${sentCount} sent, ${failedCount} failed out of ${recipients.length}.`);
         });
 
+        const audienceLabels = {
+            everyone: 'Everyone across platform',
+            driver: 'Registered Drivers',
+            hotel: 'Hotel & Apartment Owners',
+            client: 'Clients & Passengers',
+            newsletter: 'Newsletter VIP Subscribers'
+        };
+
         res.status(200).json({
-            message: `Broadcast initiated for ${activeSubscribers.length} active subscribers. Emails are being delivered in the background.`,
-            totalTargeted: activeSubscribers.length
+            message: `Broadcast initiated for ${recipients.length} recipients in '${audienceLabels[targetAudience] || targetAudience}'. Emails are being delivered in background.`,
+            totalTargeted: recipients.length,
+            targetAudience
         });
     } catch (error) {
         console.error("Broadcast campaign error:", error);
