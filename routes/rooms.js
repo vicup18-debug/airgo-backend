@@ -21,10 +21,26 @@ router.get('/', async (req, res) => {
             partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
         });
 
-        const roomsWithPartnerType = rooms.map(r => ({
-            ...r,
-            partnerType: partnerTypeMap[r.partnerId.toString()] || 'hotel'
-        }));
+        const roomsWithPartnerType = rooms.map(r => {
+            const isApt = partnerTypeMap[r.partnerId.toString()] === 'apartment' || 
+                          (r.hotelName && (r.hotelName.toLowerCase().includes('apartment') || r.hotelName.toLowerCase().includes('homes') || r.hotelName.toLowerCase().includes('shortlet'))) ||
+                          (r.name && (r.name.toLowerCase().includes('apartment') || r.name.toLowerCase().includes('homes') || r.name.toLowerCase().includes('shortlet')));
+            
+            let sanitizedAmenities = r.amenities;
+            if (isApt) {
+                if (typeof sanitizedAmenities === 'string') {
+                    sanitizedAmenities = sanitizedAmenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
+                } else if (Array.isArray(sanitizedAmenities)) {
+                    sanitizedAmenities = sanitizedAmenities.filter(a => !a.toLowerCase().includes('pool'));
+                }
+            }
+
+            return {
+                ...r,
+                amenities: sanitizedAmenities,
+                partnerType: isApt ? 'apartment' : (partnerTypeMap[r.partnerId.toString()] || 'hotel')
+            };
+        });
 
         res.status(200).json(roomsWithPartnerType);
     } catch (error) {
@@ -47,10 +63,26 @@ router.get('/all-admin', async (req, res) => {
             partnerTypeMap[p._id.toString()] = p.partnerType || 'hotel';
         });
 
-        const roomsWithPartnerType = rooms.map(r => ({
-            ...r,
-            partnerType: partnerTypeMap[r.partnerId?.toString()] || 'hotel'
-        }));
+        const roomsWithPartnerType = rooms.map(r => {
+            const isApt = partnerTypeMap[r.partnerId?.toString()] === 'apartment' || 
+                          (r.hotelName && (r.hotelName.toLowerCase().includes('apartment') || r.hotelName.toLowerCase().includes('homes') || r.hotelName.toLowerCase().includes('shortlet'))) ||
+                          (r.name && (r.name.toLowerCase().includes('apartment') || r.name.toLowerCase().includes('homes') || r.name.toLowerCase().includes('shortlet')));
+            
+            let sanitizedAmenities = r.amenities;
+            if (isApt) {
+                if (typeof sanitizedAmenities === 'string') {
+                    sanitizedAmenities = sanitizedAmenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
+                } else if (Array.isArray(sanitizedAmenities)) {
+                    sanitizedAmenities = sanitizedAmenities.filter(a => !a.toLowerCase().includes('pool'));
+                }
+            }
+
+            return {
+                ...r,
+                amenities: sanitizedAmenities,
+                partnerType: isApt ? 'apartment' : (partnerTypeMap[r.partnerId?.toString()] || 'hotel')
+            };
+        });
 
         res.status(200).json(roomsWithPartnerType);
     } catch (error) {

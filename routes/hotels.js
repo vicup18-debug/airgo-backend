@@ -32,9 +32,16 @@ router.get('/', async (req, res) => {
 
         for (let hotel of hotels) {
             hotel.partnerType = partnerTypeMap[hotel.partnerId] || 'hotel';
-            
-            // Removed the code that overwrote hotel.name with firstRoom.name
-            // per user request: "The name of the hotel should appear not the room category."
+            const isApt = hotel.partnerType === 'apartment' || 
+                          (hotel.name && (hotel.name.toLowerCase().includes('apartment') || hotel.name.toLowerCase().includes('homes') || hotel.name.toLowerCase().includes('shortlet')));
+            if (isApt) {
+                hotel.partnerType = 'apartment';
+                if (typeof hotel.amenities === 'string') {
+                    hotel.amenities = hotel.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
+                } else if (Array.isArray(hotel.amenities)) {
+                    hotel.amenities = hotel.amenities.filter(a => !a.toLowerCase().includes('pool'));
+                }
+            }
         }
 
         res.status(200).json(hotels);
@@ -66,8 +73,35 @@ router.get('/:id', async (req, res) => {
             return res.status(404).json({ message: 'Hotel not found' });
         }
         
+        const User = require('../models/user');
+        const partner = await User.findById(hotel.partnerId, 'partnerType').lean();
+        if (partner && partner.partnerType) {
+            hotel.partnerType = partner.partnerType;
+        }
+
+        const isApt = hotel.partnerType === 'apartment' || 
+                      (hotel.name && (hotel.name.toLowerCase().includes('apartment') || hotel.name.toLowerCase().includes('homes') || hotel.name.toLowerCase().includes('shortlet')));
+        if (isApt) {
+            hotel.partnerType = 'apartment';
+            if (typeof hotel.amenities === 'string') {
+                hotel.amenities = hotel.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
+            } else if (Array.isArray(hotel.amenities)) {
+                hotel.amenities = hotel.amenities.filter(a => !a.toLowerCase().includes('pool'));
+            }
+        }
+        
         const Room = require('../models/room');
         const rooms = await Room.find({ hotelName: hotel.name, partnerId: hotel.partnerId }).lean();
+        
+        if (isApt) {
+            rooms.forEach(r => {
+                if (typeof r.amenities === 'string') {
+                    r.amenities = r.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
+                } else if (Array.isArray(r.amenities)) {
+                    r.amenities = r.amenities.filter(a => !a.toLowerCase().includes('pool'));
+                }
+            });
+        }
         
         hotel.rooms = rooms;
         res.status(200).json(hotel);
