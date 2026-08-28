@@ -36,11 +36,6 @@ router.get('/', async (req, res) => {
                           (hotel.name && (hotel.name.toLowerCase().includes('apartment') || hotel.name.toLowerCase().includes('homes') || hotel.name.toLowerCase().includes('shortlet')));
             if (isApt) {
                 hotel.partnerType = 'apartment';
-                if (typeof hotel.amenities === 'string') {
-                    hotel.amenities = hotel.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
-                } else if (Array.isArray(hotel.amenities)) {
-                    hotel.amenities = hotel.amenities.filter(a => !a.toLowerCase().includes('pool'));
-                }
             }
         }
 
@@ -83,25 +78,10 @@ router.get('/:id', async (req, res) => {
                       (hotel.name && (hotel.name.toLowerCase().includes('apartment') || hotel.name.toLowerCase().includes('homes') || hotel.name.toLowerCase().includes('shortlet')));
         if (isApt) {
             hotel.partnerType = 'apartment';
-            if (typeof hotel.amenities === 'string') {
-                hotel.amenities = hotel.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
-            } else if (Array.isArray(hotel.amenities)) {
-                hotel.amenities = hotel.amenities.filter(a => !a.toLowerCase().includes('pool'));
-            }
         }
         
         const Room = require('../models/room');
         const rooms = await Room.find({ hotelName: hotel.name, partnerId: hotel.partnerId }).lean();
-        
-        if (isApt) {
-            rooms.forEach(r => {
-                if (typeof r.amenities === 'string') {
-                    r.amenities = r.amenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
-                } else if (Array.isArray(r.amenities)) {
-                    r.amenities = r.amenities.filter(a => !a.toLowerCase().includes('pool'));
-                }
-            });
-        }
         
         hotel.rooms = rooms;
         res.status(200).json(hotel);

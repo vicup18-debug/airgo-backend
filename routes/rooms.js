@@ -26,18 +26,8 @@ router.get('/', async (req, res) => {
                           (r.hotelName && (r.hotelName.toLowerCase().includes('apartment') || r.hotelName.toLowerCase().includes('homes') || r.hotelName.toLowerCase().includes('shortlet'))) ||
                           (r.name && (r.name.toLowerCase().includes('apartment') || r.name.toLowerCase().includes('homes') || r.name.toLowerCase().includes('shortlet')));
             
-            let sanitizedAmenities = r.amenities;
-            if (isApt) {
-                if (typeof sanitizedAmenities === 'string') {
-                    sanitizedAmenities = sanitizedAmenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
-                } else if (Array.isArray(sanitizedAmenities)) {
-                    sanitizedAmenities = sanitizedAmenities.filter(a => !a.toLowerCase().includes('pool'));
-                }
-            }
-
             return {
                 ...r,
-                amenities: sanitizedAmenities,
                 partnerType: isApt ? 'apartment' : (partnerTypeMap[r.partnerId.toString()] || 'hotel')
             };
         });
@@ -68,18 +58,8 @@ router.get('/all-admin', async (req, res) => {
                           (r.hotelName && (r.hotelName.toLowerCase().includes('apartment') || r.hotelName.toLowerCase().includes('homes') || r.hotelName.toLowerCase().includes('shortlet'))) ||
                           (r.name && (r.name.toLowerCase().includes('apartment') || r.name.toLowerCase().includes('homes') || r.name.toLowerCase().includes('shortlet')));
             
-            let sanitizedAmenities = r.amenities;
-            if (isApt) {
-                if (typeof sanitizedAmenities === 'string') {
-                    sanitizedAmenities = sanitizedAmenities.split(',').map(a => a.trim()).filter(a => !a.toLowerCase().includes('pool')).join(', ');
-                } else if (Array.isArray(sanitizedAmenities)) {
-                    sanitizedAmenities = sanitizedAmenities.filter(a => !a.toLowerCase().includes('pool'));
-                }
-            }
-
             return {
                 ...r,
-                amenities: sanitizedAmenities,
                 partnerType: isApt ? 'apartment' : (partnerTypeMap[r.partnerId?.toString()] || 'hotel')
             };
         });
