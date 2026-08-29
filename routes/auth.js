@@ -108,6 +108,7 @@ router.post('/register', async (req, res) => {
             businessName, partnerType, businessAddress,
             idNumber, idDocumentUrl,
             cacNumber, cacCertificateUrl, driversLicenseUrl,
+            profileImageUrl,
             bankName, accountNumber, accountName, bankCode, partnerId
         } = req.body;
 
@@ -158,6 +159,7 @@ router.post('/register', async (req, res) => {
             email: normalizedEmail,
             password: hashedPassword,
             phoneNumber: phone,
+            profileImageUrl: profileImageUrl || '',
             idNumber: idNumber || '',
             idDocumentUrl: idDocumentUrl || '',
             businessName: businessName || '',
