@@ -339,9 +339,13 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverName: authUser.name,
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
+            driverPhoto: authUser.profileImageUrl || '',
             fare: sanitizedFare,
             vehicleDetails: resolvedVehicleDetails,
-            vehicleImage: car ? car.image : ''
+            vehicleImage: car ? (car.image || '') : '',
+            vehicleType: car ? (car.type || '') : '',
+            vehicleCapacity: car ? (car.capacity || '') : '',
+            vehicleFeatures: car ? (car.features || '') : ''
         });
 
         await rideRequest.save();
