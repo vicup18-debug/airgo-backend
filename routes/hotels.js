@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Hotel = require('../models/hotel');
 const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
+const { parseStayDates, parseRoomCount, remainingRooms, stayPrice } = require('../utils/stayPricing');
 
 // GET all available hotels
 router.get('/', async (req, res) => {
@@ -63,7 +64,7 @@ router.post('/', authMiddleware, async (req, res) => {
 // GET a single hotel and its approved rooms
 router.get('/:id', async (req, res) => {
     try {
-        const hotel = await Hotel.findById(req.params.id).lean();
+        const hotel = await Hotel.findOne({ _id: req.params.id, isApproved: true }).lean();
         if (!hotel) {
             return res.status(404).json({ message: 'Hotel not found' });
         }
@@ -81,12 +82,24 @@ router.get('/:id', async (req, res) => {
         }
         
         const Room = require('../models/room');
-        const rooms = await Room.find({ hotelName: hotel.name, partnerId: hotel.partnerId }).lean();
-        
-        hotel.rooms = rooms;
+        const rooms = await Room.find({ hotelName: hotel.name, partnerId: hotel.partnerId,
+            isApproved: true, isActive: { $ne: false } }).lean();
+
+        let dates = null;
+        let nights = null;
+        let roomCount = 1;
+        if (req.query.checkIn || req.query.checkOut) {
+            ({ dates, nights } = parseStayDates(req.query.checkIn, req.query.checkOut));
+            roomCount = parseRoomCount(req.query.rooms);
+        }
+        hotel.rooms = rooms.map(room => ({ ...room,
+            roomsLeft: dates ? remainingRooms(room, dates) : Number(room.totalAllocated) || 0,
+            stayPrice: dates ? stayPrice(room, nights, roomCount) : null
+        }));
+        hotel.photos = [...new Set([hotel.image, ...rooms.flatMap(room => [room.image, ...(room.images || [])])].filter(Boolean))];
         res.status(200).json(hotel);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        res.status(err.message.includes('dates') || err.message.includes('rooms must') ? 400 : 500).json({ error: err.message });
     }
 });
 

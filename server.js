@@ -30,14 +30,20 @@ const allowedOrigins = [
     'http://localhost:3002',
     'http://127.0.0.1:3002',
     'http://localhost:5000',
-    'http://127.0.0.1:5000'
+    'http://127.0.0.1:5000',
+    'http://localhost:8081',
+    'http://127.0.0.1:8081',
+    'http://localhost:19006',
+    'http://127.0.0.1:19006'
 ];
+const localExpoOrigin = /^http:\/\/(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}):(?:8081|19006)$/;
 
 const corsOptions = {
     origin: function (origin, callback) {
         // Allow requests with no origin (like mobile apps)
         if (!origin) return callback(null, true);
-        if (allowedOrigins.indexOf(origin) === -1) {
+        if (allowedOrigins.indexOf(origin) === -1 &&
+            !(process.env.NODE_ENV !== 'production' && localExpoOrigin.test(origin))) {
             const msg = 'The CORS policy for this site does not allow access from the specified Origin.';
             return callback(new Error(msg), false);
         }
@@ -57,6 +63,7 @@ app.use(express.json({
 }));
 const bookingRouter = require('./routes/booking');
 const rideRequestRouter = require('./routes/rideRequest');
+app.use('/api/bookings', require('./routes/mobileBooking'));
 app.use('/api/bookings', bookingRouter);
 
 // ==========================================
@@ -86,6 +93,11 @@ app.use('/api/coupons', require('./routes/coupons'));
 app.use('/api/ride-requests', rideRequestRouter);
 app.use('/api/driver', require('./routes/driver'));
 app.use('/api/user', require('./routes/user')); // Mobile FCM token registration
+app.use('/api/stays', require('./routes/stays'));
+app.use('/api/destinations', require('./routes/destinations'));
+app.use('/api/home', require('./routes/home'));
+app.use('/api/phone', require('./routes/phone'));
+app.use('/api/payments', require('./routes/payments'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -113,14 +125,27 @@ app.post('/api/payments/webhook', async (req, res) => {
             const event = req.body;
             if (event.event === 'charge.success') {
                 const reference = event.data.reference;
-                const bookingId = event.data.metadata?.bookingId;
+                const metadata = typeof event.data.metadata === 'string' ? JSON.parse(event.data.metadata) : event.data.metadata;
+                const bookingId = metadata?.bookingId;
                 
                 if (bookingId) {
-                    const { confirmBookingPayment } = require('./routes/booking');
-                    const booking = await confirmBookingPayment(bookingId, reference);
-                    if (booking) {
-                        console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
+                    const target = await Booking.findById(bookingId);
+                    const expected = target && Math.round(Number(String(target.totalPrice).replace(/[^0-9.-]/g, '')) * 100);
+                    if (target && expected === event.data.amount &&
+                        (!target.paymentReference || target.paymentReference === reference)) {
+                        const { confirmBookingPayment } = require('./routes/booking');
+                        const booking = await confirmBookingPayment(bookingId, reference);
+                        if (booking) console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
+                    } else {
+                        console.error(`Paystack payment did not match booking ${bookingId}.`);
                     }
+                }
+            } else if (event.event.startsWith('refund.')) {
+                const reference = event.data?.transaction_reference;
+                const status = event.data?.status;
+                if (reference && status) {
+                    await Booking.updateOne({ paymentReference: reference, status: 'Cancelled' },
+                        { $set: { refundStatus: status } });
                 }
             } else if (event.event === 'transfer.success') {
                 const TripPayment = require('./models/tripPayment');

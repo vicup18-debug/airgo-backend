@@ -17,6 +17,9 @@ const bookingSchema = new mongoose.Schema({
     checkIn: { type: String, required: true },
     checkOut: { type: String, required: true },
     guests: { type: Number, default: 1 },
+    rooms: { type: Number, default: 1 },
+    adults: { type: Number, default: 1 },
+    children: { type: Number, default: 0 },
 
     // 🟢 PRICING & COMMISSION
     totalPrice: { type: String, required: true }, // Gross Amount paid by client
@@ -31,6 +34,10 @@ const bookingSchema = new mongoose.Schema({
 
     // 🟢 AIRGO ESCROW & PAYMENT SYSTEM
     paymentReference: { type: String, required: false },
+    refundId: { type: String },
+    refundStatus: { type: String },
+    refundAmount: { type: Number },
+    cancelledAt: { type: Date },
     escrowHold: {
         type: Boolean,
         default: true

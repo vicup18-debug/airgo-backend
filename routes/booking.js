@@ -14,6 +14,7 @@ const TripPayment = require('../models/tripPayment');
 const crypto = require('crypto');
 const { sendPushNotification } = require('../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
+const { stayPrice } = require('../utils/stayPricing');
 
 let ioInstance = null;
 
@@ -246,7 +247,7 @@ const releaseInventory = async (booking) => {
                     const day = d.toISOString().split('T')[0];
                     const dayIndex = selectedTier.bookedDates.findIndex(b => b.date === day);
                     if (dayIndex > -1) {
-                        selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - 1);
+                        selectedTier.bookedDates[dayIndex].count = Math.max(0, selectedTier.bookedDates[dayIndex].count - (booking.rooms || 1));
                     }
                     d.setUTCDate(d.getUTCDate() + 1);
                 }
@@ -768,6 +769,7 @@ const verifyPaystackPayment = async (reference, expectedAmountString, expectedBo
 const confirmBookingPayment = async (bookingId, reference) => {
     const booking = await Booking.findById(bookingId);
     if (!booking) return null;
+    if (!['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured'].includes(booking.status)) return null;
 
     const oldStatus = booking.status;
     booking.status = 'Paid - Escrow Secured';
@@ -1141,12 +1143,31 @@ router.post('/', async (req, res) => {
 
         let {
             userId, itemId, itemName, itemType, partnerId,
-            checkIn, checkOut, guests, totalPrice, status,
+            checkIn, checkOut, guests, totalPrice, status, rooms, adults, children,
             clientName, clientEmail, clientPhone, deliveryAddress,
             referredBy, rentalType, fuelPlan, travelScope,
             isOffer, offerStatus, offeredPrice, counterPrice,
-            couponCode, city
+            couponCode, city, phoneVerificationToken
         } = req.body;
+
+        const roomsRequested = itemType === 'hotel' ? Number(rooms || 1) : 1;
+        if (!Number.isInteger(roomsRequested) || roomsRequested < 1 || roomsRequested > 10) {
+            return res.status(400).json({ message: 'rooms must be an integer from 1 to 10.' });
+        }
+        let phoneVerified = false;
+        if (phoneVerificationToken) {
+            try {
+                const verification = jwt.verify(phoneVerificationToken, process.env.JWT_SECRET || 'airgo_secret_key');
+                const normalizedPhone = require('./phone').normalizePhone(clientPhone);
+                if (verification.purpose !== 'phone-verification' || verification.phone !== normalizedPhone) {
+                    return res.status(400).json({ message: 'Phone verification does not match the booking phone.' });
+                }
+                clientPhone = normalizedPhone;
+                phoneVerified = true;
+            } catch (_error) {
+                return res.status(400).json({ message: 'Phone verification is invalid or expired.' });
+            }
+        }
 
         // 🟢 RESOLVE CLIENT & DETAILS FROM DATABASE
         if (clientEmail) {
@@ -1302,16 +1323,11 @@ router.post('/', async (req, res) => {
                 return res.status(404).json({ message: "Room type invalid." });
             }
 
-            const rawPrice = typeof (selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight) === 'string'
-                ? parseInt((selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight).toString().replace(/\D/g, ''))
-                : (selectedRoom ? selectedRoom.pricePerNight : hotelDoc.pricePerNight) || 0;
-            const discount = (selectedRoom ? selectedRoom.discountPercentage : hotelDoc.discountPercentage) || 0;
-            const discountedRate = Math.round(rawPrice * (1 - discount / 100));
-            // Add 11% processing fee payable by client (charged only on the first day for <= 3 days, or on the first two days for > 3 days)
-            const processingFeeDays = activeDays > 3 ? 2 : 1;
-            const processingFee = Math.round(discountedRate * processingFeeDays * 0.11);
-            const roomCost = discountedRate * activeDays;
-            computedPrice = roomCost + processingFee;
+            computedPrice = stayPrice(selectedRoom || hotelDoc, activeDays, roomsRequested).total;
+
+            if (!selectedRoom && roomsRequested > 1) {
+                return res.status(400).json({ message: 'Multiple rooms require a room tier ID.' });
+            }
 
             if (selectedRoom) {
                 const startStr = checkIn.split('T')[0];
@@ -1330,7 +1346,7 @@ router.post('/', async (req, res) => {
                     const dayMatch = (selectedRoom.bookedDates || []).find(b => b.date === day);
                     const currentBookedCount = dayMatch ? dayMatch.count : 0;
 
-                    if (currentBookedCount >= (selectedRoom.totalAllocated || 1)) {
+                    if (currentBookedCount + roomsRequested > (selectedRoom.totalAllocated || 1)) {
                         return res.status(400).json({
                             message: `Overbooking alert: The ${selectedRoom.name || 'selected property'} is completely sold out on ${day}.`
                         });
@@ -1344,9 +1360,9 @@ router.post('/', async (req, res) => {
                 for (let day of requestedDates) {
                     const dayIndex = selectedRoom.bookedDates.findIndex(b => b.date === day);
                     if (dayIndex > -1) {
-                        selectedRoom.bookedDates[dayIndex].count += 1;
+                        selectedRoom.bookedDates[dayIndex].count += roomsRequested;
                     } else {
-                        selectedRoom.bookedDates.push({ date: day, count: 1 });
+                        selectedRoom.bookedDates.push({ date: day, count: roomsRequested });
                     }
                 }
                 await selectedRoom.save();
@@ -1457,11 +1473,11 @@ router.post('/', async (req, res) => {
         // 🟢 SAVE TO DATABASE
         const newBooking = new Booking({
             userId, itemId, itemName, itemType, partnerId,
-            checkIn, checkOut, guests,
+            checkIn, checkOut, guests, rooms: roomsRequested, adults: adults || 1, children: children || 0,
             totalPrice: finalPriceString,
             commissionAmount,
             netPayout,
-            status: status || 'Pending Escrow',
+            status: authUser && ['admin', 'superadmin'].includes(authUser.role) ? (status || 'Pending Escrow') : 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress,
             vehicleNumber,
             rentalType: rentalType || 'Chauffeur Driven',
@@ -1577,8 +1593,10 @@ router.post('/', async (req, res) => {
 
         res.status(201).json({
             success: true,
-            message: 'Booking confirmed, funds in escrow.',
-            bookingId: savedBooking._id
+            message: 'Booking created, awaiting payment.',
+            bookingId: savedBooking._id,
+            bookingToken: phoneVerified ? jwt.sign({ purpose: 'booking-access', bookingId: String(savedBooking._id) },
+                process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' }) : undefined
         });
 
     } catch (error) {
