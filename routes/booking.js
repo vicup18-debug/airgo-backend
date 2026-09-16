@@ -1595,7 +1595,7 @@ router.post('/', async (req, res) => {
             success: true,
             message: 'Booking created, awaiting payment.',
             bookingId: savedBooking._id,
-            bookingToken: phoneVerified ? jwt.sign({ purpose: 'booking-access', bookingId: String(savedBooking._id) },
+            bookingToken: (phoneVerified || (!authUser && savedBooking.itemType === 'hotel')) ? jwt.sign({ purpose: 'booking-access', bookingId: String(savedBooking._id) },
                 process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' }) : undefined
         });
 
