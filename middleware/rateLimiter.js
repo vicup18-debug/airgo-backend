@@ -1,4 +1,4 @@
-const rateLimit = require('npm i express-rate-limit');
+const rateLimit = require('express-rate-limit');
 
 // Applies to /login — keyed by IP + email so one IP can't lock out other users,
 // but also can't hammer a single account from rotating IPs unnoticed.
@@ -11,7 +11,7 @@ const loginLimiter = rateLimit({
     legacyHeaders: false,
 });
 
-// Applies to /register this prevents mass account creation / email-bombing via signup
+// Applies to /register — prevents mass account creation / email-bombing via signup
 const registerLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
     max: 5,
@@ -21,7 +21,7 @@ const registerLimiter = rateLimit({
     legacyHeaders: false,
 });
 
-// Applies to /forgot-password and /resend-verification, this prevents email-bombing a target inbox
+// Applies to /forgot-password and /resend-verification — prevents email-bombing a target inbox
 const emailActionLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 min
     max: 3,
@@ -31,4 +31,15 @@ const emailActionLimiter = rateLimit({
     legacyHeaders: false,
 });
 
-module.exports = { loginLimiter, registerLimiter, emailActionLimiter };
+// Applies to /resolve-bank-account — public endpoint, but each call costs a
+// Paystack API request, so cap it by IP to prevent abuse.
+const bankResolveLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 min
+    max: 20,
+    keyGenerator: (req) => req.ip,
+    message: { message: "Too many requests. Please try again shortly." },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+
+module.exports = { loginLimiter, registerLimiter, emailActionLimiter, bankResolveLimiter };

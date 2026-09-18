@@ -9,7 +9,7 @@ const User = require('../models/user');
 const fs = require('fs');
 const path = require('path');
 const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
-const { loginLimiter, registerLimiter, emailActionLimiter } = require('../middleware/rateLimiter');
+const { loginLimiter, registerLimiter, emailActionLimiter, bankResolveLimiter } = require('../middleware/rateLimiter');
 
 if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET is not set — refusing to start.');
@@ -36,7 +36,7 @@ async function initMailer() {
             family: 4,
             auth: { user: emailUser, pass: emailPass }
         });
-        console.log(` Gmail SMTP Mailer Ready for ${emailUser}`);
+        console.log(`Gmail SMTP Mailer Ready for ${emailUser}`);
     } else if (process.env.SMTP_HOST) {
         transporter = nodemailer.createTransport({
             host: process.env.SMTP_HOST,
@@ -44,7 +44,7 @@ async function initMailer() {
             secure: false,
             auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
         });
-        console.log(` Custom SMTP Mailer Ready for ${process.env.SMTP_USER}`);
+        console.log(`Custom SMTP Mailer Ready for ${process.env.SMTP_USER}`);
     } else {
         const testAccount = await nodemailer.createTestAccount();
         transporter = nodemailer.createTransport({
@@ -53,7 +53,7 @@ async function initMailer() {
             secure: false,
             auth: { user: testAccount.user, pass: testAccount.pass }
         });
-        console.log(" Ethereal Email Ready. Preview URLs will be logged below.");
+        console.log("Ethereal Email Ready. Preview URLs will be logged below.");
     }
 }
 initMailer();
@@ -74,7 +74,7 @@ async function sendMailWithPreview(mailOptions) {
                     'Content-Type': 'application/json'
                 }
             });
-            console.log(` Email sent via Resend API: ${response.data.id}`);
+            console.log(`✅ Email sent via Resend API: ${response.data.id}`);
             return;
         } catch (apiError) {
             console.log("❌ Resend API Error:", apiError.response?.data || apiError.message);
@@ -95,7 +95,7 @@ async function sendMailWithPreview(mailOptions) {
     }
 }
 
-//  REGISTER A NEW USER (Client or Partner)
+// REGISTER A NEW USER (Client or Partner)
 router.post('/register', registerLimiter, async (req, res) => {
     try {
         const {
@@ -120,7 +120,7 @@ router.post('/register', registerLimiter, async (req, res) => {
             return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
         }
 
-        //  FIX: whitelist role — never trust the client for admin/superadmin
+        // FIX: whitelist role — never trust the client for admin/superadmin
         const safeRole = ALLOWED_ROLES.includes(role) ? role : 'client';
 
         if (safeRole === 'partner') {
@@ -161,7 +161,7 @@ router.post('/register', registerLimiter, async (req, res) => {
             cacCertificateUrl: cacCertificateUrl || '',
             driversLicenseUrl: driversLicenseUrl || '',
             role: safeRole,
-            verificationToken: hashToken(verificationToken), //  store hash, not raw
+            verificationToken: hashToken(verificationToken), // store hash, not raw
             verificationTokenExpires: Date.now() + 24 * 3600000,
             bankName: bankName || '',
             accountNumber: accountNumber || '',
@@ -182,11 +182,11 @@ router.post('/register', registerLimiter, async (req, res) => {
 
         res.status(201).json({ message: "User created successfully! Please check your email to verify.", userId: user._id, role: user.role });
     } catch (error) {
-        res.status(500).json({ message: "Server error" }); //  don't leak error.message
+        res.status(500).json({ message: "Server error" }); // don't leak error.message
     }
 });
 
-//LOGIN AN EXISTING USER
+// LOGIN AN EXISTING USER
 router.post('/login', loginLimiter, async (req, res) => {
     try {
         const { email, password } = req.body;
@@ -257,8 +257,9 @@ router.post('/login', loginLimiter, async (req, res) => {
     }
 });
 
-
-// SUPERADMIN ONLY ROUTES — now locked down
+// ==========================================
+//SUPERADMIN ONLY ROUTES — now locked down
+// ==========================================
 
 router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
@@ -334,10 +335,10 @@ router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (
 });
 
 // ==========================================
-// 🔐 AUTH UPGRADES (Email, Password, Google)
+// AUTH UPGRADES (Email, Password, Google)
+// ==========================================
 
-
-router.post('/verify-email', emailActionLimiter, async (req, res) => {
+router.post('/verify-email', async (req, res) => {
     try {
         const { token } = req.body;
         if (!token) return res.status(400).json({ message: "Token is required." });
@@ -392,7 +393,7 @@ router.post('/resend-verification', emailActionLimiter, async (req, res) => {
     }
 });
 
-router.post('/forgot-password',  async (req, res) => {
+router.post('/forgot-password', emailActionLimiter, async (req, res) => {
     try {
         const { email } = req.body;
         if (!email) return res.status(400).json({ message: "Email is required." });
@@ -534,7 +535,7 @@ router.post('/support', async (req, res) => {
     }
 });
 
-// PROFILE this now requires auth + ownership check
+// PROFILE — now requires auth + ownership check
 router.get('/profile/:id', authMiddleware, async (req, res) => {
     try {
         const isOwner = req.user._id.toString() === req.params.id;
@@ -619,7 +620,9 @@ router.put('/profile/:id', authMiddleware, async (req, res) => {
     }
 });
 
-router.post('/resolve-bank-account', authMiddleware, async (req, res) => {
+// Public: called during registration before the user has an account/token.
+// Rate-limited (not auth-gated) since it triggers a paid Paystack lookup.
+router.post('/resolve-bank-account', bankResolveLimiter, async (req, res) => {
     try {
         const { accountNumber, bankCode } = req.body;
         if (!accountNumber || !bankCode) {
@@ -652,7 +655,7 @@ router.post('/resolve-bank-account', authMiddleware, async (req, res) => {
     }
 });
 
-// SELF-SERVICE ACCOUNT DELETION, identity comes from the token, not the body
+// 🗑️ SELF-SERVICE ACCOUNT DELETION — identity comes from the token, not the body
 router.delete('/account', authMiddleware, async (req, res) => {
     try {
         const userId = req.user._id;
