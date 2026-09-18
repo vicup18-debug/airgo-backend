@@ -8,8 +8,19 @@ const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/user');
 const fs = require('fs');
 const path = require('path');
+const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
+
+
+if (!process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET is not set — refusing to start.');
+}
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const ALLOWED_ROLES = ['client', 'partner', 'driver'];
+
+// Hash a token before storing (same pattern as a password, cheaper — sha256 is fine
+// for random 32-byte tokens since there's no brute-force risk, just DB-leak risk)
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
 let transporter;
 
@@ -22,46 +33,35 @@ async function initMailer() {
             host: 'smtp.gmail.com',
             port: 587,
             secure: false,
-            family: 4, // Force IPv4 to prevent ENETUNREACH on IPv6
-            auth: {
-                user: emailUser,
-                pass: emailPass
-            }
+            family: 4,
+            auth: { user: emailUser, pass: emailPass }
         });
-        console.log(`🟢 Gmail SMTP Mailer Ready for ${emailUser}`);
+        console.log(` Gmail SMTP Mailer Ready for ${emailUser}`);
     } else if (process.env.SMTP_HOST) {
         transporter = nodemailer.createTransport({
             host: process.env.SMTP_HOST,
             port: process.env.SMTP_PORT || 587,
             secure: false,
-            auth: {
-                user: process.env.SMTP_USER,
-                pass: process.env.SMTP_PASS
-            }
+            auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
         });
-        console.log(`🟢 Custom SMTP Mailer Ready for ${process.env.SMTP_USER}`);
+        console.log(` Custom SMTP Mailer Ready for ${process.env.SMTP_USER}`);
     } else {
         const testAccount = await nodemailer.createTestAccount();
         transporter = nodemailer.createTransport({
             host: "smtp.ethereal.email",
             port: 587,
             secure: false,
-            auth: {
-                user: testAccount.user,
-                pass: testAccount.pass
-            }
+            auth: { user: testAccount.user, pass: testAccount.pass }
         });
-        console.log("🟢 Ethereal Email Ready. Preview URLs will be logged below.");
+        console.log(" Ethereal Email Ready. Preview URLs will be logged below.");
     }
 }
 initMailer();
 
 async function sendMailWithPreview(mailOptions) {
-    // 🟢 RESEND HTTPS API BYPASS (Bypasses Render/Hosting SMTP port blocks)
     if (process.env.RESEND_API_KEY) {
         try {
             const axios = require('axios');
-            console.log("🔄 Sending email via Resend HTTPS API (Port 443)...");
             const response = await axios.post('https://api.resend.com/emails', {
                 from: process.env.RESEND_FROM_EMAIL || mailOptions.from || `"Airgo Security" <no-reply@airgo.ng>`,
                 to: mailOptions.to,
@@ -74,7 +74,7 @@ async function sendMailWithPreview(mailOptions) {
                     'Content-Type': 'application/json'
                 }
             });
-            console.log(`✅ Email sent via Resend API: ${response.data.id}`);
+            console.log(` Email sent via Resend API: ${response.data.id}`);
             return;
         } catch (apiError) {
             console.log("❌ Resend API Error:", apiError.response?.data || apiError.message);
@@ -87,22 +87,17 @@ async function sendMailWithPreview(mailOptions) {
     }
     try {
         const info = await transporter.sendMail(mailOptions);
-        console.log("======================================");
         console.log(`✉️ Email sent: ${info.messageId}`);
         const previewUrl = nodemailer.getTestMessageUrl(info);
-        if (previewUrl) {
-            console.log(`🔗 Preview URL: ${previewUrl}`);
-        }
-        console.log("======================================");
+        if (previewUrl) console.log(`🔗 Preview URL: ${previewUrl}`);
     } catch (e) {
         console.log('Mail error:', e.message);
     }
 }
 
-// 🟢 REGISTER A NEW USER (Client or Partner)
+//  REGISTER A NEW USER (Client or Partner)
 router.post('/register', async (req, res) => {
     try {
-        // 🟢 FIXED: Added idNumber, cacCertificateUrl, and driversLicenseUrl to the incoming request
         const {
             name, email, password, phone, role,
             businessName, partnerType, businessAddress,
@@ -112,25 +107,23 @@ router.post('/register', async (req, res) => {
             bankName, accountNumber, accountName, bankCode, partnerId
         } = req.body;
 
-        if (!email) {
-            return res.status(400).json({ message: "Email is required." });
-        }
+        if (!email) return res.status(400).json({ message: "Email is required." });
         const normalizedEmail = email.trim().toLowerCase();
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(normalizedEmail)) {
             return res.status(400).json({ message: "Invalid email format." });
         }
 
-        if (!phone) {
-            return res.status(400).json({ message: "Phone number is required." });
-        }
+        if (!phone) return res.status(400).json({ message: "Phone number is required." });
         const phoneRegex = /^\+?[0-9]{10,15}$/;
         if (!phoneRegex.test(phone.trim())) {
             return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
         }
 
-        // 🟢 STRICT CHECK ONLY FOR PARTNERS
-        if (role === 'partner') {
+        //  FIX: whitelist role — never trust the client for admin/superadmin
+        const safeRole = ALLOWED_ROLES.includes(role) ? role : 'client';
+
+        if (safeRole === 'partner') {
             if (!businessAddress) {
                 return res.status(400).json({ message: "Business address is required." });
             }
@@ -151,9 +144,8 @@ router.post('/register', async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
-        // 🟢 FIXED: Added the missing fields to be saved in MongoDB
         const verificationToken = crypto.randomBytes(32).toString('hex');
-        
+
         user = new User({
             name,
             email: normalizedEmail,
@@ -168,9 +160,9 @@ router.post('/register', async (req, res) => {
             cacNumber: cacNumber || '',
             cacCertificateUrl: cacCertificateUrl || '',
             driversLicenseUrl: driversLicenseUrl || '',
-            role: role || 'client',
-            verificationToken: verificationToken,
-            verificationTokenExpires: Date.now() + 24 * 3600000, // 24 hours
+            role: safeRole,
+            verificationToken: hashToken(verificationToken), //  store hash, not raw
+            verificationTokenExpires: Date.now() + 24 * 3600000,
             bankName: bankName || '',
             accountNumber: accountNumber || '',
             accountName: accountName || '',
@@ -179,7 +171,6 @@ router.post('/register', async (req, res) => {
         });
         await user.save();
 
-        // Send email asynchronously (don't block response if SMTP fails in dev)
         const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         sendMailWithPreview({
@@ -191,103 +182,62 @@ router.post('/register', async (req, res) => {
 
         res.status(201).json({ message: "User created successfully! Please check your email to verify.", userId: user._id, role: user.role });
     } catch (error) {
-        res.status(500).json({ message: "Server error", error: error.message });
+        res.status(500).json({ message: "Server error" }); //  don't leak error.message
     }
 });
 
-// 🟢 RESEND VERIFICATION EMAIL
-router.post('/resend-verification', async (req, res) => {
-    try {
-        const { email } = req.body;
-        if (!email) return res.status(400).json({ message: "Email is required." });
-        
-        const user = await User.findOne({ email: email.trim().toLowerCase() });
-        if (!user) return res.status(404).json({ message: "User not found." });
-        if (user.isEmailVerified) return res.status(400).json({ message: "Email is already verified." });
-
-        const verificationToken = crypto.randomBytes(32).toString('hex');
-        user.verificationToken = verificationToken;
-        user.verificationTokenExpires = Date.now() + 24 * 3600000;
-        await user.save();
-
-        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
-        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-        sendMailWithPreview({
-            from: `"Airgo Security" <${emailUser}>`,
-            to: user.email,
-            subject: 'Verify your Airgo Account',
-            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
-        });
-
-        res.status(200).json({ message: "Verification email sent successfully." });
-    } catch (error) {
-        res.status(500).json({ message: "Server error", error: error.message });
-    }
-});
-
-// 🟢 LOGIN AN EXISTING USER
+//LOGIN AN EXISTING USER
 router.post('/login', async (req, res) => {
     try {
         const { email, password } = req.body;
-        if (!email) {
-            return res.status(400).json({ message: "Email is required." });
-        }
+        if (!email) return res.status(400).json({ message: "Email is required." });
         const normalizedEmail = email.trim().toLowerCase();
-        
+
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(normalizedEmail)) {
             return res.status(400).json({ message: "Invalid email format." });
         }
 
-        // 1. Find the user by email
         const user = await User.findOne({ email: normalizedEmail });
         if (!user) return res.status(400).json({ message: "Invalid credentials" });
 
-        // 🟢 CHECK IF ACCOUNT IS LOCKED
         if (user.lockUntil && user.lockUntil > Date.now()) {
             return res.status(429).json({ message: "Too many failed attempts. Please try again in 15 minutes." });
         }
 
-        // 🟢 THE KILL SWITCH: Block deactivated users from logging in
         if (user.isActive === false) {
             return res.status(403).json({ message: "This account has been deactivated by Airgo. Please contact support." });
         }
 
-        // Block soft-deleted users from logging in
         if (user.isDeleted === true) {
             return res.status(403).json({ message: "This account has been deleted. Please contact support." });
         }
 
-        // Block unapproved partners and drivers from logging in
         if ((user.role === 'partner' || user.role === 'driver') && user.isApproved === false) {
             return res.status(403).json({ message: `Your ${user.role} account is pending approval by the Superadmin. You will receive an email once approved.` });
         }
-        
-        // 🟢 EMAIL VERIFICATION CHECK
+
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true') {
             if (!user.isEmailVerified && user.role !== 'admin') {
                 return res.status(403).json({ message: "Please verify your email address before logging in." });
             }
         }
 
-        // 2. Check if the password matches the scrambled password
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) {
             user.loginAttempts = (user.loginAttempts || 0) + 1;
             if (user.loginAttempts >= 5) {
-                user.lockUntil = Date.now() + 15 * 60 * 1000; // 15 mins
+                user.lockUntil = Date.now() + 15 * 60 * 1000;
             }
             await user.save();
             return res.status(400).json({ message: "Invalid credentials" });
         }
 
-        // Reset login attempts on successful login
         user.loginAttempts = 0;
         user.lockUntil = undefined;
         await user.save();
 
-        // 3. Create a secure token (VIP Pass)
-        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
+        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
         res.status(200).json({
             token,
@@ -303,77 +253,57 @@ router.post('/login', async (req, res) => {
             businessName: user.businessName
         });
     } catch (error) {
-        res.status(500).json({ message: "Server error", error: error.message });
+        res.status(500).json({ message: "Server error" });
     }
 });
 
-// ==========================================
-// 🛡️ SUPERADMIN ONLY ROUTES
-// ==========================================
 
-// 🟢 GET ALL PARTNERS & DRIVERS (For Superadmin Dashboard)
-router.get('/partners', async (req, res) => {
+// SUPERADMIN ONLY ROUTES — now locked down
+
+router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
-        // Fetches partners AND drivers, hides passwords, sorts newest first
         const partners = await User.find({ role: { $in: ['partner', 'driver'] } }).select('-password').sort({ createdAt: -1 });
         res.status(200).json(partners);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: "Server error" });
     }
 });
 
-// 🟢 APPROVE A PARTNER (For Superadmin Dashboard)
-router.put('/approve-partner/:id', async (req, res) => {
+router.put('/approve-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const partner = await User.findById(req.params.id);
-        if (!partner) {
-            return res.status(404).json({ message: "Partner not found." });
-        }
+        if (!partner) return res.status(404).json({ message: "Partner not found." });
 
         partner.isApproved = true;
         await partner.save();
 
-        // Send approval email to partner (background dispatch)
         try {
             const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
             sendMailWithPreview({
                 from: `"Airgo Concierge" <no-reply@airgo.ng>`,
                 to: partner.email,
                 subject: `Airgo ${partner.role === 'driver' ? 'Driver' : 'Partner'} Application Approved!`,
-                html: `
-                    <h3>Hello ${partner.name || (partner.role === 'driver' ? 'Driver' : 'Partner')},</h3>
-                    <p>We are excited to inform you that your registration as an Airgo ${partner.role === 'driver' ? 'driver' : 'partner'} has been officially approved!</p>
-                    <p>You can now log in to your ${partner.role === 'driver' ? 'driver' : 'partner'} dashboard to ${partner.role === 'driver' ? 'manage your assigned rides' : 'list your properties/vehicles and manage reservations'}.</p>
-                    <p>Login URL: <a href="https://airgo.ng/login">https://airgo.ng/login</a></p>
-                    <br>
-                    <p>Thank you for partnering with Airgo!</p>
-                    <p>Best regards,<br>Airgo Operations Team</p>
-                `,
-                text: `Hello ${partner.name || (partner.role === 'driver' ? 'Driver' : 'Partner')},\n\nWe are excited to inform you that your registration as an Airgo ${partner.role === 'driver' ? 'driver' : 'partner'} has been officially approved!\n\nYou can now log in to your ${partner.role === 'driver' ? 'driver' : 'partner'} dashboard to ${partner.role === 'driver' ? 'manage your assigned rides' : 'list your properties/vehicles and manage reservations'}.\n\nLogin URL: https://airgo.ng/login\n\nThank you for partnering with Airgo!\n\nBest regards,\nAirgo Operations Team`
-            }).catch(emailErr => {
-                console.error("❌ Failed to send partner approval email:", emailErr.message);
-            });
-            console.log(`✉️ Partner approval notification email dispatch initiated for ${partner.email}`);
+                html: `<h3>Hello ${partner.name || (partner.role === 'driver' ? 'Driver' : 'Partner')},</h3><p>Your registration has been approved!</p><p>Login URL: <a href="https://airgo.ng/login">https://airgo.ng/login</a></p>`,
+                text: `Hello ${partner.name}, your registration has been approved! Login: https://airgo.ng/login`
+            }).catch(emailErr => console.error("❌ Failed to send partner approval email:", emailErr.message));
         } catch (err) {
             console.error("Error setting up partner approval mail:", err);
         }
 
         const updatedPartnerObj = partner.toObject();
         delete updatedPartnerObj.password;
-
         res.status(200).json(updatedPartnerObj);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: "Server error" });
     }
 });
 
-// 🟢 TOGGLE PARTNER ACTIVE STATUS (Superadmin Kill Switch)
-router.put('/toggle-status/:id', async (req, res) => {
+router.put('/toggle-status/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const user = await User.findById(req.params.id);
         if (!user) return res.status(404).json({ message: "User not found" });
 
-        user.isActive = !user.isActive; // Flip the status
+        user.isActive = !user.isActive;
         await user.save();
 
         res.status(200).json({
@@ -381,86 +311,74 @@ router.put('/toggle-status/:id', async (req, res) => {
             isActive: user.isActive
         });
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: "Server error" });
     }
 });
 
-// 🟢 DELETE A PARTNER (Soft Delete)
-router.put('/delete-partner/:id', async (req, res) => {
+router.put('/delete-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
-        const updatedPartner = await User.findByIdAndUpdate(
-            req.params.id,
-            { isDeleted: true },
-            { new: true }
-        ).select('-password');
+        const updatedPartner = await User.findByIdAndUpdate(req.params.id, { isDeleted: true }, { new: true }).select('-password');
         res.status(200).json(updatedPartner);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: "Server error" });
     }
 });
 
-// 🟢 RESTORE A PARTNER (Add back / Soft Restore)
-router.put('/restore-partner/:id', async (req, res) => {
+router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
-        const updatedPartner = await User.findByIdAndUpdate(
-            req.params.id,
-            { isDeleted: false },
-            { new: true }
-        ).select('-password');
+        const updatedPartner = await User.findByIdAndUpdate(req.params.id, { isDeleted: false }, { new: true }).select('-password');
         res.status(200).json(updatedPartner);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: "Server error" });
     }
 });
 
 // ==========================================
 // 🔐 AUTH UPGRADES (Email, Password, Google)
-// ==========================================
+
 
 router.post('/verify-email', async (req, res) => {
     try {
         const { token } = req.body;
-        const user = await User.findOne({ 
-            verificationToken: token,
+        if (!token) return res.status(400).json({ message: "Token is required." });
+
+        const user = await User.findOne({
+            verificationToken: hashToken(token),
             verificationTokenExpires: { $gt: Date.now() }
         });
         if (!user) return res.status(400).json({ message: "Invalid or expired token." });
-        
+
         user.isEmailVerified = true;
         user.verificationToken = undefined;
         user.verificationTokenExpires = undefined;
         await user.save();
-        
+
         res.status(200).json({ message: "Email verified successfully." });
     } catch (error) {
         res.status(500).json({ message: "Server error." });
     }
 });
 
-// 🟢 RESEND EMAIL VERIFICATION TOKEN
 router.post('/resend-verification', async (req, res) => {
     try {
         const { email } = req.body;
-        if (!email) {
-            return res.status(400).json({ message: "Email is required." });
-        }
+        if (!email) return res.status(400).json({ message: "Email is required." });
         const normalizedEmail = email.trim().toLowerCase();
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) {
-            return res.status(404).json({ message: "No account found with this email." });
-        }
-        if (user.isEmailVerified) {
-            return res.status(400).json({ message: "This email address is already verified." });
+
+        // Don't reveal whether an account exists — always respond the same way
+        if (!user || user.isEmailVerified) {
+            return res.status(200).json({ message: "If an account exists, a verification email has been sent." });
         }
 
         const verificationToken = crypto.randomBytes(32).toString('hex');
-        user.verificationToken = verificationToken;
-        user.verificationTokenExpires = Date.now() + 24 * 3600000; // 24 hours
+        user.verificationToken = hashToken(verificationToken);
+        user.verificationTokenExpires = Date.now() + 24 * 3600000;
         await user.save();
 
         const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-        
+
         sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
@@ -468,25 +386,27 @@ router.post('/resend-verification', async (req, res) => {
             html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
         });
 
-        res.status(200).json({ message: "Verification email resent successfully. Please check your inbox." });
+        res.status(200).json({ message: "If an account exists, a verification email has been sent." });
     } catch (error) {
-        res.status(500).json({ message: "Server error.", error: error.message });
+        res.status(500).json({ message: "Server error." });
     }
 });
 
 router.post('/forgot-password', async (req, res) => {
     try {
         const { email } = req.body;
-        if (!email) {
-            return res.status(400).json({ message: "Email is required." });
-        }
+        if (!email) return res.status(400).json({ message: "Email is required." });
         const normalizedEmail = email.trim().toLowerCase();
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) return res.status(404).json({ message: "No account found with this email." });
+
+        // Same fix — no user enumeration via this endpoint
+        if (!user) {
+            return res.status(200).json({ message: "If an account exists, a reset link has been sent." });
+        }
 
         const resetToken = crypto.randomBytes(32).toString('hex');
-        user.resetPasswordToken = resetToken;
-        user.resetPasswordExpires = Date.now() + 3600000; // 1 hour
+        user.resetPasswordToken = hashToken(resetToken);
+        user.resetPasswordExpires = Date.now() + 3600000;
         await user.save();
 
         const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
@@ -498,7 +418,7 @@ router.post('/forgot-password', async (req, res) => {
             html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
         });
 
-        res.status(200).json({ message: "Password reset link sent to your email." });
+        res.status(200).json({ message: "If an account exists, a reset link has been sent." });
     } catch (error) {
         res.status(500).json({ message: "Server error." });
     }
@@ -507,8 +427,11 @@ router.post('/forgot-password', async (req, res) => {
 router.post('/reset-password', async (req, res) => {
     try {
         const { token, newPassword } = req.body;
-        const user = await User.findOne({ 
-            resetPasswordToken: token,
+        if (!token || !newPassword) {
+            return res.status(400).json({ message: "Token and new password are required." });
+        }
+        const user = await User.findOne({
+            resetPasswordToken: hashToken(token),
             resetPasswordExpires: { $gt: Date.now() }
         });
         if (!user) return res.status(400).json({ message: "Invalid or expired token." });
@@ -535,10 +458,10 @@ router.post('/google', async (req, res) => {
         const payload = ticket.getPayload();
         const email = payload.email;
         const name = payload.name;
-        
+
         let user = await User.findOne({ email });
         let isLinked = false;
-        
+
         if (user) {
             isLinked = true;
             user.isEmailVerified = true;
@@ -547,19 +470,19 @@ router.post('/google', async (req, res) => {
             const randomPass = crypto.randomBytes(16).toString('hex');
             const salt = await bcrypt.genSalt(10);
             const hashedPassword = await bcrypt.hash(randomPass, salt);
-            
+
             user = new User({
                 name,
                 email,
                 password: hashedPassword,
                 isEmailVerified: true,
-                role: 'client'
+                role: 'client' // Google sign-up is always client — never trust role here either
             });
             await user.save();
         }
 
-        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
-        
+        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+
         res.status(200).json({
             token,
             id: user._id,
@@ -573,11 +496,11 @@ router.post('/google', async (req, res) => {
             isLinked
         });
     } catch (error) {
-        res.status(400).json({ message: "Google Sign-In failed.", error: error.message });
+        res.status(400).json({ message: "Google Sign-In failed." });
     }
 });
 
-// 🟢 8. POST: Support Ticket / Contact Enquiry
+// Support Ticket / Contact Enquiry
 router.post('/support', async (req, res) => {
     try {
         const { name, email, subject, message } = req.body;
@@ -585,82 +508,64 @@ router.post('/support', async (req, res) => {
             return res.status(400).json({ message: "Name, email, and message are required." });
         }
 
-        // Send email to Airgo Support (background dispatch)
         sendMailWithPreview({
             from: `"Airgo Support Form" <no-reply@airgo.ng>`,
             to: `support@airgo.ng, airgotravelandtour@gmail.com`,
             subject: `Airgo Enquiry: ${subject} - ${name}`,
-            html: `
-                <h3>New Support/Enquiry Message</h3>
-                <p><strong>Name:</strong> ${name}</p>
-                <p><strong>Email:</strong> ${email}</p>
-                <p><strong>Subject:</strong> ${subject}</p>
-                <p><strong>Message:</strong></p>
-                <div style="padding: 10px; background-color: #f3f4f6; border-radius: 8px; border: 1px solid #e5e7eb;">
-                    ${message.replace(/\n/g, '<br>')}
-                </div>
-            `,
+            html: `<h3>New Support/Enquiry Message</h3><p><strong>Name:</strong> ${name}</p><p><strong>Email:</strong> ${email}</p><p><strong>Subject:</strong> ${subject}</p><p><strong>Message:</strong></p><div>${message.replace(/\n/g, '<br>')}</div>`,
             text: `New Support/Enquiry Message\n\nName: ${name}\nEmail: ${email}\nSubject: ${subject}\nMessage:\n${message}`
         }).catch(err => console.error("Support mail dispatch failed:", err));
 
-        // Optionally send a auto-response email to the client (background dispatch)
         try {
             sendMailWithPreview({
                 from: `"Airgo Concierge" <no-reply@airgo.ng>`,
                 to: email,
                 subject: `Airgo Enquiry Received: ${subject}`,
-                html: `
-                    <h3>Hello ${name},</h3>
-                    <p>Thank you for reaching out to Airgo. We have received your inquiry regarding <strong>"${subject}"</strong> and our concierge team will get back to you as soon as possible.</p>
-                    <p>For urgent requests, please contact our 24/7 hotline at +234 707 834 4409.</p>
-                    <br>
-                    <p>Best regards,</p>
-                    <p><strong>Airgo Team</strong></p>
-                `,
-                text: `Hello ${name},\n\nThank you for reaching out to Airgo. We have received your inquiry regarding "${subject}" and our concierge team will get back to you as soon as possible.\n\nFor urgent requests, please contact our 24/7 hotline at +234 707 834 4409.\n\nBest regards,\nAirgo Team`
-            }).catch(clientErr => {
-                console.error("Auto-response email to client failed:", clientErr.message);
-            });
+                html: `<h3>Hello ${name},</h3><p>Thank you for reaching out to Airgo. We have received your inquiry regarding <strong>"${subject}"</strong> and our concierge team will get back to you as soon as possible.</p><p>For urgent requests, please contact our 24/7 hotline at +234 707 834 4409.</p>`,
+                text: `Hello ${name},\n\nThank you for reaching out to Airgo. We have received your inquiry regarding "${subject}".\n\nFor urgent requests, call +234 707 834 4409.`
+            }).catch(clientErr => console.error("Auto-response email to client failed:", clientErr.message));
         } catch (clientErr) {
             console.error("Auto-response email setup failed:", clientErr.message);
         }
 
         res.status(200).json({ message: "Support ticket received and email dispatched." });
     } catch (error) {
-        console.error("Error processing support ticket:", error);
         res.status(500).json({ message: "Server error processing support ticket." });
     }
 });
 
-// 🚀 GET USER PROFILE DETAILS
-router.get('/profile/:id', async (req, res) => {
+// PROFILE this now requires auth + ownership check
+router.get('/profile/:id', authMiddleware, async (req, res) => {
     try {
+        const isOwner = req.user._id.toString() === req.params.id;
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isOwner && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden." });
+        }
+
         const user = await User.findById(req.params.id).select('-password');
         if (!user) return res.status(404).json({ message: "User not found" });
         res.json({ user });
     } catch (err) {
-        console.error("Fetch profile error:", err);
         res.status(500).json({ message: "Server error" });
     }
 });
 
-// 🟢 UPDATE USER PROFILE DETAILS (Task 10)
-router.put('/profile/:id', async (req, res) => {
+router.put('/profile/:id', authMiddleware, async (req, res) => {
     try {
-        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city, profileImage } = req.body;
-        const user = await User.findById(req.params.id);
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
+        if (req.user._id.toString() !== req.params.id) {
+            return res.status(403).json({ message: "Forbidden." });
         }
 
-        // Email format validation
+        const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city, profileImage } = req.body;
+        const user = req.user; // already fetched by authMiddleware, minus password
+
         if (email) {
             const normalizedEmail = email.trim().toLowerCase();
             const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
             if (!emailRegex.test(normalizedEmail)) {
                 return res.status(400).json({ message: "Invalid email format." });
             }
-            // Check if email is being updated and is already in use by another user
             if (normalizedEmail !== user.email) {
                 const existingUser = await User.findOne({ email: normalizedEmail });
                 if (existingUser) {
@@ -670,7 +575,6 @@ router.put('/profile/:id', async (req, res) => {
             }
         }
 
-        // Phone format validation
         if (phoneNumber) {
             const phoneRegex = /^\+?[0-9]{10,15}$/;
             if (!phoneRegex.test(phoneNumber.trim())) {
@@ -689,7 +593,6 @@ router.put('/profile/:id', async (req, res) => {
         if (bankCode !== undefined) user.bankCode = bankCode;
         if (city !== undefined) user.city = city;
 
-        // Handle profileImage base64 upload
         if (profileImage && profileImage.startsWith('data:image/')) {
             const matches = profileImage.match(/^data:image\/([A-Za-z-+\/]+);base64,(.+)$/);
             if (matches && matches.length === 3) {
@@ -697,11 +600,9 @@ router.put('/profile/:id', async (req, res) => {
                 const imageBuffer = Buffer.from(matches[2], 'base64');
                 const fileName = `profile-${user._id}-${Date.now()}.${extension}`;
                 const uploadDir = path.join(__dirname, '../public/images');
-                
-                if (!fs.existsSync(uploadDir)) {
-                    fs.mkdirSync(uploadDir, { recursive: true });
-                }
-                
+
+                if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+
                 fs.writeFileSync(path.join(uploadDir, fileName), imageBuffer);
                 user.profileImageUrl = `/images/${fileName}`;
             }
@@ -709,18 +610,16 @@ router.put('/profile/:id', async (req, res) => {
 
         await user.save();
 
-        // Return updated user object without password
         const updatedUser = user.toObject();
         delete updatedUser.password;
 
         res.status(200).json({ message: "Profile updated successfully!", user: updatedUser });
     } catch (error) {
-        res.status(500).json({ message: "Server error updating profile", error: error.message });
+        res.status(500).json({ message: "Server error updating profile" });
     }
 });
 
-// 🟢 RESOLVE BANK ACCOUNT VIA PAYSTACK
-router.post('/resolve-bank-account', async (req, res) => {
+router.post('/resolve-bank-account', authMiddleware, async (req, res) => {
     try {
         const { accountNumber, bankCode } = req.body;
         if (!accountNumber || !bankCode) {
@@ -730,13 +629,11 @@ router.post('/resolve-bank-account', async (req, res) => {
         const axios = require('axios');
         const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
         if (!paystackSecret) {
-            throw new Error("Paystack Secret Key is not configured on the server. Please add PAYSTACK_SECRET_KEY to your environment variables.");
+            throw new Error("Paystack Secret Key is not configured on the server.");
         }
 
         const response = await axios.get(`https://api.paystack.co/bank/resolve?account_number=${accountNumber.trim()}&bank_code=${bankCode.trim()}`, {
-            headers: {
-                Authorization: `Bearer ${paystackSecret}`
-            }
+            headers: { Authorization: `Bearer ${paystackSecret}` }
         });
 
         if (response.data && response.data.status) {
@@ -750,34 +647,19 @@ router.post('/resolve-bank-account', async (req, res) => {
             return res.status(400).json({ success: false, message: response.data.message || "Failed to resolve account." });
         }
     } catch (error) {
-        console.error("Error resolving bank account via Paystack:", error.response?.data || error.message);
-        const errMsg = error.response?.data?.message || error.message || "Invalid account details or bank resolution failed.";
+        const errMsg = error.response?.data?.message || "Invalid account details or bank resolution failed.";
         res.status(400).json({ success: false, message: errMsg });
     }
 });
 
-// ==========================================
-// 🗑️ USER SELF-SERVICE ACCOUNT DELETION
-// ==========================================
-// Required by Google Play Store & App Store policies.
-// Users who created an account must be able to delete it.
-// Accepts: userId + password confirmation for security.
-// Action: Soft-deletes the account (isDeleted: true) and scrubs
-//         all personal data fields from the record.
-router.delete('/account', async (req, res) => {
+// SELF-SERVICE ACCOUNT DELETION, identity comes from the token, not the body
+router.delete('/account', authMiddleware, async (req, res) => {
     try {
-        const { userId, password } = req.body;
-
-        if (!userId) {
-            return res.status(400).json({ message: 'User ID is required.' });
-        }
-
+        const userId = req.user._id;
+        const { password } = req.body;
         const user = await User.findById(userId);
-        if (!user) {
-            return res.status(404).json({ message: 'Account not found.' });
-        }
+        if (!user) return res.status(404).json({ message: 'Account not found.' });
 
-        // If the account has a password, require confirmation
         if (user.password && password) {
             const isMatch = await bcrypt.compare(password, user.password);
             if (!isMatch) {
@@ -787,11 +669,9 @@ router.delete('/account', async (req, res) => {
             return res.status(400).json({ message: 'Password is required to delete your account.' });
         }
 
-        // Soft-delete and scrub personal data
         await User.findByIdAndUpdate(userId, {
             isDeleted: true,
             isActive: false,
-            // Anonymise personal data fields
             name: 'Deleted User',
             email: `deleted_${userId}@airgo.ng`,
             password: '',
@@ -814,28 +694,19 @@ router.delete('/account', async (req, res) => {
             resetPasswordExpires: undefined,
         });
 
-        // Send a farewell email (fire and forget — don't block response)
         const originalEmail = user.email;
         sendMailWithPreview({
             from: `"Airgo" <no-reply@airgo.ng>`,
             to: originalEmail,
             subject: 'Your Airgo Account Has Been Deleted',
-            html: `
-                <h3>Account Deletion Confirmed</h3>
-                <p>Hello ${user.name || 'Airgo User'},</p>
-                <p>We have successfully deleted your Airgo account as requested. Your personal data has been removed from our systems.</p>
-                <p>If you believe this was done in error or you change your mind within <strong>30 days</strong>, please contact us at <a href="mailto:support@airgo.ng">support@airgo.ng</a> and we may be able to recover your account.</p>
-                <p>Thank you for being part of the Airgo community.</p>
-                <p>— The Airgo Team</p>
-            `,
-            text: `Account Deletion Confirmed\n\nHello ${user.name || 'Airgo User'},\n\nWe have successfully deleted your Airgo account as requested.\n\nIf you believe this was done in error, please contact support@airgo.ng within 30 days.\n\nThank you for being part of the Airgo community.\n\n— The Airgo Team`
+            html: `<h3>Account Deletion Confirmed</h3><p>Hello ${user.name || 'Airgo User'},</p><p>We have successfully deleted your Airgo account. Contact <a href="mailto:support@airgo.ng">support@airgo.ng</a> within 30 days to recover it.</p>`,
+            text: `Account Deletion Confirmed.\n\nContact support@airgo.ng within 30 days to recover your account.`
         }).catch(err => console.error('Account deletion farewell email failed:', err.message));
 
         res.status(200).json({ message: 'Your account has been successfully deleted.' });
     } catch (error) {
-        console.error('Account deletion error:', error);
-        res.status(500).json({ message: 'Server error processing account deletion.', error: error.message });
+        res.status(500).json({ message: 'Server error processing account deletion.' });
     }
 });
 
-module.exports = router;
+module.exports = router;
