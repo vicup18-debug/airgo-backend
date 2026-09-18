@@ -9,7 +9,7 @@ const User = require('../models/user');
 const fs = require('fs');
 const path = require('path');
 const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
-
+const { loginLimiter, registerLimiter, emailActionLimiter } = require('../middleware/rateLimiter');
 
 if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET is not set — refusing to start.');
@@ -96,7 +96,7 @@ async function sendMailWithPreview(mailOptions) {
 }
 
 //  REGISTER A NEW USER (Client or Partner)
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
     try {
         const {
             name, email, password, phone, role,
@@ -187,7 +187,7 @@ router.post('/register', async (req, res) => {
 });
 
 //LOGIN AN EXISTING USER
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
     try {
         const { email, password } = req.body;
         if (!email) return res.status(400).json({ message: "Email is required." });
@@ -337,7 +337,7 @@ router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (
 // 🔐 AUTH UPGRADES (Email, Password, Google)
 
 
-router.post('/verify-email', async (req, res) => {
+router.post('/verify-email', emailActionLimiter, async (req, res) => {
     try {
         const { token } = req.body;
         if (!token) return res.status(400).json({ message: "Token is required." });
@@ -359,7 +359,7 @@ router.post('/verify-email', async (req, res) => {
     }
 });
 
-router.post('/resend-verification', async (req, res) => {
+router.post('/resend-verification', emailActionLimiter, async (req, res) => {
     try {
         const { email } = req.body;
         if (!email) return res.status(400).json({ message: "Email is required." });
@@ -392,7 +392,7 @@ router.post('/resend-verification', async (req, res) => {
     }
 });
 
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password',  async (req, res) => {
     try {
         const { email } = req.body;
         if (!email) return res.status(400).json({ message: "Email is required." });
