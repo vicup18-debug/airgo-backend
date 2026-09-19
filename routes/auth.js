@@ -54,9 +54,9 @@ async function initMailer() {
         console.log("🟢 Ethereal Email Ready. Preview URLs will be logged below.");
     }
 }
-initMailer();
+const mailerReady = initMailer();
 
-async function sendMailWithPreview(mailOptions) {
+async function sendMailWithPreview(mailOptions, failRequestOnError = false) {
     // 🟢 RESEND HTTPS API BYPASS (Bypasses Render/Hosting SMTP port blocks)
     if (process.env.RESEND_API_KEY) {
         try {
@@ -75,28 +75,62 @@ async function sendMailWithPreview(mailOptions) {
                 }
             });
             console.log(`✅ Email sent via Resend API: ${response.data.id}`);
-            return;
+            return true;
         } catch (apiError) {
             console.log("❌ Resend API Error:", apiError.response?.data || apiError.message);
         }
     }
 
+    await mailerReady;
     if (!transporter) {
-        console.log("Mail error: Transporter not ready yet.");
-        return;
+        const error = new Error("Email transporter is not available.");
+        console.error("Mail error:", error.message);
+        if (failRequestOnError) throw error;
+        return false;
     }
     try {
         const info = await transporter.sendMail(mailOptions);
         console.log("======================================");
-        console.log(`✉️ Email sent: ${info.messageId}`);
+        console.log(`✉️ Email accepted by SMTP: ${info.messageId}`);
+        console.log(`Accepted recipients: ${info.accepted?.length || 0}; rejected recipients: ${info.rejected?.length || 0}`);
+        if (info.response) console.log(`SMTP response: ${info.response}`);
         const previewUrl = nodemailer.getTestMessageUrl(info);
         if (previewUrl) {
             console.log(`🔗 Preview URL: ${previewUrl}`);
         }
         console.log("======================================");
+        if (info.rejected?.length) throw new Error('The email provider rejected the recipient.');
+        return true;
     } catch (e) {
-        console.log('Mail error:', e.message);
+        console.error('Mail error:', e.message);
+        if (failRequestOnError) throw e;
+        return false;
     }
+}
+
+function createVerificationToken(app) {
+    return app === 'rides'
+        ? crypto.randomBytes(4).toString('hex').toUpperCase()
+        : crypto.randomBytes(32).toString('hex');
+}
+
+function verificationEmailContent(verifyUrl, verificationToken, includeCode) {
+    const codeBlock = includeCode
+        ? `<p style="margin:24px 0 8px;color:#6E6E68;">Enter this verification code in AirGo Rides:</p>
+           <div style="display:inline-block;padding:14px 22px;border-radius:8px;background:#F6F8FB;color:#1A1A18;font-size:28px;font-weight:700;letter-spacing:5px;">${verificationToken}</div>`
+        : '';
+    const codeText = includeCode ? `\nVerification code: ${verificationToken}\n` : '';
+    return {
+        html: `<div style="font-family:Arial,sans-serif;color:#1A1A18;line-height:1.5;">
+            <h2 style="margin:0 0 12px;">Welcome to AirGo</h2>
+            <p>Verify your email address to finish creating your account.</p>
+            ${codeBlock}
+            <p style="margin:24px 0 12px;">You can also use the button below:</p>
+            <a href="${verifyUrl}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:#020181;color:#FFFFFF;text-decoration:none;font-weight:600;">Verify email</a>
+            <p style="margin-top:24px;color:#6E6E68;font-size:13px;">This verification expires in 24 hours.</p>
+        </div>`,
+        text: `Welcome to AirGo. Verify your email address to finish creating your account.${codeText}\nVerification link: ${verifyUrl}\nThis verification expires in 24 hours.`,
+    };
 }
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
@@ -109,7 +143,7 @@ router.post('/register', async (req, res) => {
             idNumber, idDocumentUrl,
             cacNumber, cacCertificateUrl, driversLicenseUrl,
             profileImageUrl,
-            bankName, accountNumber, accountName, bankCode, partnerId
+            bankName, accountNumber, accountName, bankCode, partnerId, app
         } = req.body;
 
         if (!email) {
@@ -152,7 +186,7 @@ router.post('/register', async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, salt);
 
         // 🟢 FIXED: Added the missing fields to be saved in MongoDB
-        const verificationToken = crypto.randomBytes(32).toString('hex');
+        const verificationToken = createVerificationToken(app);
         
         user = new User({
             name,
@@ -180,14 +214,18 @@ router.post('/register', async (req, res) => {
         await user.save();
 
         // Send email asynchronously (don't block response if SMTP fails in dev)
-        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const verifyBaseUrl = app === 'rides'
+            ? (process.env.AIRGO_RIDES_VERIFY_URL || 'airgo-rides://verify-email')
+            : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email`;
+        const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, app === 'rides');
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-        sendMailWithPreview({
+        await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Verify your Airgo Account',
-            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
-        });
+            ...verificationMessage,
+        }, true);
 
         res.status(201).json({ message: "User created successfully! Please check your email to verify.", userId: user._id, role: user.role });
     } catch (error) {
@@ -198,26 +236,30 @@ router.post('/register', async (req, res) => {
 // 🟢 RESEND VERIFICATION EMAIL
 router.post('/resend-verification', async (req, res) => {
     try {
-        const { email } = req.body;
+        const { email, app } = req.body;
         if (!email) return res.status(400).json({ message: "Email is required." });
         
         const user = await User.findOne({ email: email.trim().toLowerCase() });
         if (!user) return res.status(404).json({ message: "User not found." });
         if (user.isEmailVerified) return res.status(400).json({ message: "Email is already verified." });
 
-        const verificationToken = crypto.randomBytes(32).toString('hex');
+        const verificationToken = createVerificationToken(app);
         user.verificationToken = verificationToken;
         user.verificationTokenExpires = Date.now() + 24 * 3600000;
         await user.save();
 
-        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const verifyBaseUrl = app === 'rides'
+            ? (process.env.AIRGO_RIDES_VERIFY_URL || 'airgo-rides://verify-email')
+            : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email`;
+        const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, app === 'rides');
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-        sendMailWithPreview({
+        await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Verify your Airgo Account',
-            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
-        });
+            ...verificationMessage,
+        }, true);
 
         res.status(200).json({ message: "Verification email sent successfully." });
     } catch (error) {
@@ -440,7 +482,7 @@ router.post('/verify-email', async (req, res) => {
 // 🟢 RESEND EMAIL VERIFICATION TOKEN
 router.post('/resend-verification', async (req, res) => {
     try {
-        const { email } = req.body;
+        const { email, app } = req.body;
         if (!email) {
             return res.status(400).json({ message: "Email is required." });
         }
@@ -453,20 +495,24 @@ router.post('/resend-verification', async (req, res) => {
             return res.status(400).json({ message: "This email address is already verified." });
         }
 
-        const verificationToken = crypto.randomBytes(32).toString('hex');
+        const verificationToken = createVerificationToken(app);
         user.verificationToken = verificationToken;
         user.verificationTokenExpires = Date.now() + 24 * 3600000; // 24 hours
         await user.save();
 
-        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${verificationToken}`;
+        const verifyBaseUrl = app === 'rides'
+            ? (process.env.AIRGO_RIDES_VERIFY_URL || 'airgo-rides://verify-email')
+            : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email`;
+        const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, app === 'rides');
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         
-        sendMailWithPreview({
+        await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Verify your Airgo Account',
-            html: `<h3>Welcome to Airgo!</h3><p>Click <a href="${verifyUrl}">here</a> to verify your account.</p>`
-        });
+            ...verificationMessage,
+        }, true);
 
         res.status(200).json({ message: "Verification email resent successfully. Please check your inbox." });
     } catch (error) {
@@ -476,7 +522,7 @@ router.post('/resend-verification', async (req, res) => {
 
 router.post('/forgot-password', async (req, res) => {
     try {
-        const { email } = req.body;
+        const { email, app } = req.body;
         if (!email) {
             return res.status(400).json({ message: "Email is required." });
         }
@@ -489,14 +535,17 @@ router.post('/forgot-password', async (req, res) => {
         user.resetPasswordExpires = Date.now() + 3600000; // 1 hour
         await user.save();
 
-        const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password?token=${resetToken}`;
+        const resetBaseUrl = app === 'rides'
+            ? (process.env.AIRGO_RIDES_RESET_URL || 'airgo-rides://reset-password')
+            : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password`;
+        const resetUrl = `${resetBaseUrl}?token=${encodeURIComponent(resetToken)}`;
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
-        sendMailWithPreview({
+        await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Password Reset Request',
             html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
-        });
+        }, true);
 
         res.status(200).json({ message: "Password reset link sent to your email." });
     } catch (error) {
@@ -838,4 +887,4 @@ router.delete('/account', async (req, res) => {
     }
 });
 
-module.exports = router;
+module.exports = router;

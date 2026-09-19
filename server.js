@@ -95,6 +95,7 @@ app.use('/api/driver', require('./routes/driver'));
 app.use('/api/user', require('./routes/user')); // Mobile FCM token registration
 app.use('/api/stays', require('./routes/stays'));
 app.use('/api/destinations', require('./routes/destinations'));
+app.use('/api/locations', require('./routes/locations'));
 app.use('/api/home', require('./routes/home'));
 app.use('/api/phone', require('./routes/phone'));
 app.use('/api/payments', require('./routes/payments'));
