@@ -45,4 +45,48 @@ const superadminMiddleware = async (req, res, next) => {
     }
 };
 
-module.exports = { authMiddleware, superadminMiddleware };
+const hotelPartnerMiddleware = async (req, res, next) => {
+    try {
+        const user = req.user;
+        if (!user) {
+            return res.status(401).json({ error: 'Unauthorized.' });
+        }
+        if (user.role !== 'partner' || !['hotel', 'apartment'].includes(user.partnerType)) {
+            return res.status(403).json({ error: 'This account is not authorized for the hotel partner app.' });
+        }
+        if (user.isActive === false || user.isDeleted === true) {
+            return res.status(403).json({ error: 'This partner account is not active.' });
+        }
+        if (user.isApproved !== true) {
+            return res.status(403).json({ error: 'This partner account is awaiting approval.' });
+        }
+        if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && user.isEmailVerified !== true) {
+            return res.status(403).json({ error: 'Verify your email address before using the hotel partner app.' });
+        }
+        next();
+    } catch (error) {
+        return res.status(500).json({ error: 'Server error checking hotel partner access.' });
+    }
+};
+
+const hotelPartnerOrAdminMiddleware = async (req, res, next) => {
+    if (req.user && ['admin', 'superadmin'].includes(req.user.role)) return next();
+    return hotelPartnerMiddleware(req, res, next);
+};
+
+const accountOwnerOrAdminMiddleware = async (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'Unauthorized.' });
+    const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+    if (!isAdmin && String(req.user._id) !== String(req.params.id)) {
+        return res.status(403).json({ error: 'You can only access your own account.' });
+    }
+    next();
+};
+
+module.exports = {
+    authMiddleware,
+    superadminMiddleware,
+    hotelPartnerMiddleware,
+    hotelPartnerOrAdminMiddleware,
+    accountOwnerOrAdminMiddleware
+};

@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const Room = require('../models/room');
-const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
+const { authMiddleware, superadminMiddleware, hotelPartnerOrAdminMiddleware } = require('../middleware/auth');
 
 // 🟢 1. GET ALL ROOMS (Global Fetch for the Client Search Page)
 router.get('/', async (req, res) => {
@@ -71,7 +71,7 @@ router.get('/all-admin', async (req, res) => {
 });
 
 // 🟢 2. CREATE A NEW ROOM TIER (Triggered by the Partner Dashboard)
-router.post('/', authMiddleware, async (req, res) => {
+router.post('/', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
         const { partnerId, hotelName, hotelAddress, city, state, country, name, netPrice, totalAllocated, amenities, description, image, images, previewImage, isRefundable } = req.body;
         
@@ -79,13 +79,19 @@ router.post('/', authMiddleware, async (req, res) => {
             return res.status(400).json({ error: 'Missing required fields: partnerId, netPrice, or totalAllocated.' });
         }
 
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isAdmin && String(partnerId) !== String(req.user._id)) {
+            return res.status(403).json({ error: 'You can only create rooms for your own partner account.' });
+        }
+        const ownerPartnerId = isAdmin ? partnerId : String(req.user._id);
+
         // Commented out standard 10% platform markup/commission: Math.round(Number(netPrice) * 1.10)
         const calculatedPricePerNight = Number(netPrice);
         const finalHotelName = hotelName || 'Premium Hotel';
         const finalIsRefundable = isRefundable !== undefined ? (isRefundable === true || isRefundable === 'true') : true;
 
         const newRoom = new Room({
-            partnerId,
+            partnerId: ownerPartnerId,
             hotelName: finalHotelName,
             hotelAddress,
             city,
@@ -108,7 +114,7 @@ router.post('/', authMiddleware, async (req, res) => {
 
         // 🟢 AUTO-CREATE HOTEL IF IT DOES NOT EXIST
         const Hotel = require('../models/hotel');
-        const existingHotel = await Hotel.findOne({ name: finalHotelName, partnerId });
+        const existingHotel = await Hotel.findOne({ name: finalHotelName, partnerId: ownerPartnerId });
         if (!existingHotel) {
             const newHotel = new Hotel({
                 name: finalHotelName,
@@ -121,7 +127,7 @@ router.post('/', authMiddleware, async (req, res) => {
                 description: description || '',
                 amenities: amenities || '',
                 availableRooms: Number(totalAllocated) || 1,
-                partnerId: partnerId,
+                partnerId: ownerPartnerId,
                 isApproved: false,
                 isRefundable: finalIsRefundable
             });
@@ -149,8 +155,12 @@ router.post('/', authMiddleware, async (req, res) => {
 });
 
 // 🟢 3. GET ALL ROOMS FOR A SPECIFIC PARTNER (Secures the Partner Dashboard Inventory Tab)
-router.get('/partner/:partnerId', async (req, res) => {
+router.get('/partner/:partnerId', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isAdmin && String(req.params.partnerId) !== String(req.user._id)) {
+            return res.status(403).json({ message: 'You can only view your own inventory.' });
+        }
         const rooms = await Room.find({ partnerId: req.params.partnerId });
         res.status(200).json(rooms);
     } catch (error) {
@@ -170,8 +180,14 @@ router.get('/:id', async (req, res) => {
 });
 
 // 🟢 5. UPDATE ROOM ALLOCATION, DISCOUNT, OR DETAILS (Partner & Admin Dashboard)
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put('/:id', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
+        const existingRoom = await Room.findById(req.params.id);
+        if (!existingRoom) return res.status(404).json({ message: 'Room tier not found' });
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isAdmin && String(existingRoom.partnerId) !== String(req.user._id)) {
+            return res.status(403).json({ message: 'You can only update your own room inventory.' });
+        }
         const updates = {};
         if (req.body.hotelName !== undefined) updates.hotelName = req.body.hotelName;
         if (req.body.hotelAddress !== undefined) updates.hotelAddress = req.body.hotelAddress;
@@ -228,7 +244,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
 });
 
 // 🟢 GET UNAPPROVED ROOMS (Superadmin Dashboard)
-router.get('/unapproved/all', async (req, res) => {
+router.get('/unapproved/all', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const rooms = await Room.find({ isApproved: false }).lean();
         
@@ -274,8 +290,14 @@ router.put('/:id/approve', authMiddleware, superadminMiddleware, async (req, res
 });
 
 // 🟢 6. DELETE A ROOM CATEGORY (Superadmin cleanup & Rejection)
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete('/:id', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
+        const room = await Room.findById(req.params.id);
+        if (!room) return res.status(404).json({ message: 'Room tier not found' });
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isAdmin && String(room.partnerId) !== String(req.user._id)) {
+            return res.status(403).json({ message: 'You can only delete your own room inventory.' });
+        }
         await Room.findByIdAndDelete(req.params.id);
         res.status(200).json({ message: "Room category deleted successfully!" });
     } catch (error) {

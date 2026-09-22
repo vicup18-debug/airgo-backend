@@ -8,6 +8,7 @@ const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/user');
 const fs = require('fs');
 const path = require('path');
+const { authMiddleware, superadminMiddleware, hotelPartnerMiddleware, accountOwnerOrAdminMiddleware } = require('../middleware/auth');
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -109,14 +110,28 @@ async function sendMailWithPreview(mailOptions, failRequestOnError = false) {
 }
 
 function createVerificationToken(app) {
-    return app === 'rides'
+    return app === 'rides' || app === 'hotel-partner'
         ? crypto.randomBytes(4).toString('hex').toUpperCase()
         : crypto.randomBytes(32).toString('hex');
 }
 
+function saveRegistrationDocument(dataUrl, prefix) {
+    if (typeof dataUrl !== 'string') throw new Error('Both identity and CAC documents are required.');
+    const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) throw new Error('Documents must be JPEG, PNG, WebP, or PDF files.');
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 8 * 1024 * 1024) throw new Error('Each document must be 8 MB or smaller.');
+    const extension = match[1] === 'application/pdf' ? 'pdf' : match[1].split('/')[1].replace('jpeg', 'jpg');
+    const directory = path.join(__dirname, '../public/uploads');
+    fs.mkdirSync(directory, { recursive: true });
+    const name = `${prefix}-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.${extension}`;
+    fs.writeFileSync(path.join(directory, name), buffer);
+    return `/uploads/${name}`;
+}
+
 function verificationEmailContent(verifyUrl, verificationToken, includeCode) {
     const codeBlock = includeCode
-        ? `<p style="margin:24px 0 8px;color:#6E6E68;">Enter this verification code in AirGo Rides:</p>
+        ? `<p style="margin:24px 0 8px;color:#6E6E68;">Enter this verification code in AirGo:</p>
            <div style="display:inline-block;padding:14px 22px;border-radius:8px;background:#F6F8FB;color:#1A1A18;font-size:28px;font-weight:700;letter-spacing:5px;">${verificationToken}</div>`
         : '';
     const codeText = includeCode ? `\nVerification code: ${verificationToken}\n` : '';
@@ -130,6 +145,25 @@ function verificationEmailContent(verifyUrl, verificationToken, includeCode) {
             <p style="margin-top:24px;color:#6E6E68;font-size:13px;">This verification expires in 24 hours.</p>
         </div>`,
         text: `Welcome to AirGo. Verify your email address to finish creating your account.${codeText}\nVerification link: ${verifyUrl}\nThis verification expires in 24 hours.`,
+    };
+}
+
+function passwordResetEmailContent(resetUrl, resetToken, includeCode) {
+    const codeBlock = includeCode
+        ? `<p style="margin:24px 0 8px;color:#6E6E68;">Enter this reset code in AirGo Rides:</p>
+           <div style="display:inline-block;padding:14px 22px;border-radius:8px;background:#F6F8FB;color:#1A1A18;font-size:28px;font-weight:700;letter-spacing:5px;">${resetToken}</div>`
+        : '';
+    const codeText = includeCode ? `\nReset code: ${resetToken}\n` : '';
+    return {
+        html: `<div style="font-family:Arial,sans-serif;color:#1A1A18;line-height:1.5;">
+            <h2 style="margin:0 0 12px;">Reset your AirGo password</h2>
+            <p>We received a request to reset your password.</p>
+            ${codeBlock}
+            <p style="margin:24px 0 12px;">You can also use the button below:</p>
+            <a href="${resetUrl}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:#020181;color:#FFFFFF;text-decoration:none;font-weight:600;">Reset password</a>
+            <p style="margin-top:24px;color:#6E6E68;font-size:13px;">This reset expires in 1 hour. Ignore this email if you did not request it.</p>
+        </div>`,
+        text: `Reset your AirGo password.${codeText}\nReset link: ${resetUrl}\nThis reset expires in 1 hour.`,
     };
 }
 
@@ -349,12 +383,158 @@ router.post('/login', async (req, res) => {
     }
 });
 
+// Hotel/shortlet partner mobile login. This endpoint deliberately applies
+// stricter role checks than the shared Airgo login endpoint.
+router.post('/partner-login', async (req, res) => {
+    try {
+        const { email, password } = req.body;
+        if (!email || !password) {
+            return res.status(400).json({ message: 'Email and password are required.' });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const user = await User.findOne({ email: normalizedEmail });
+        if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+
+        if (user.lockUntil && user.lockUntil > Date.now()) {
+            return res.status(429).json({ message: 'Too many failed attempts. Please try again in 15 minutes.' });
+        }
+        if (user.isActive === false || user.isDeleted === true) {
+            return res.status(403).json({ message: 'This account is not active. Please contact Airgo support.' });
+        }
+
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) {
+            user.loginAttempts = (user.loginAttempts || 0) + 1;
+            if (user.loginAttempts >= 5) user.lockUntil = Date.now() + 15 * 60 * 1000;
+            await user.save();
+            return res.status(400).json({ message: 'Invalid credentials' });
+        }
+
+        if (user.role !== 'partner' || !['hotel', 'apartment'].includes(user.partnerType)) {
+            return res.status(403).json({ message: 'This account is not authorized for the hotel partner app.' });
+        }
+        if (user.isApproved !== true) {
+            return res.status(403).json({ message: 'Your partner account is still awaiting Airgo approval.' });
+        }
+        if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && user.isEmailVerified !== true) {
+            return res.status(403).json({ message: 'Please verify your email address before logging in.' });
+        }
+
+        user.loginAttempts = 0;
+        user.lockUntil = undefined;
+        await user.save();
+
+        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
+        res.status(200).json({
+            token,
+            user: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                phoneNumber: user.phoneNumber,
+                role: user.role,
+                partnerType: user.partnerType,
+                businessName: user.businessName,
+                isApproved: user.isApproved
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ message: 'Server error', error: error.message });
+    }
+});
+
+router.post('/partner-register', async (req, res) => {
+    try {
+        const {
+            name, email, password, phone, city, partnerType, businessName, businessAddress,
+            bankName, bankCode, accountNumber, accountName, cacNumber,
+            idDocumentDataUrl, cacCertificateDataUrl
+        } = req.body;
+        if (!name || !email || !password || !phone || !city || !accountNumber) {
+            return res.status(400).json({ message: 'Name, email, password, phone, city, and account number are required.' });
+        }
+        if (password.length < 8) return res.status(400).json({ message: 'Password must be at least 8 characters.' });
+        const normalizedEmail = email.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) return res.status(400).json({ message: 'Invalid email format.' });
+        if (!/^\+?[0-9]{10,15}$/.test(phone.replace(/\s/g, ''))) return res.status(400).json({ message: 'Invalid phone number.' });
+        if (!/^\d{10}$/.test(accountNumber)) return res.status(400).json({ message: 'Account number must contain 10 digits.' });
+        if (await User.exists({ email: normalizedEmail })) return res.status(409).json({ message: 'An account with this email already exists.' });
+
+        const idDocumentUrl = saveRegistrationDocument(idDocumentDataUrl, 'partner-id');
+        const cacCertificateUrl = saveRegistrationDocument(cacCertificateDataUrl, 'partner-cac');
+        const verificationToken = createVerificationToken('hotel-partner');
+        const applicationStatusToken = crypto.randomBytes(24).toString('hex');
+        const user = await User.create({
+            name: name.trim(), email: normalizedEmail, password: await bcrypt.hash(password, 10),
+            phoneNumber: phone.replace(/\s/g, ''), city: city.trim(), role: 'partner',
+            partnerType: partnerType === 'apartment' ? 'apartment' : 'hotel',
+            businessName: businessName || '', businessAddress: businessAddress || city,
+            idDocumentUrl, cacNumber: cacNumber || '', cacCertificateUrl,
+            bankName: bankName || '', bankCode: bankCode || '', accountNumber,
+            accountName: accountName || '', isApproved: false, isEmailVerified: false,
+            verificationToken, verificationTokenExpires: Date.now() + 24 * 3600000,
+            applicationStatusToken
+        });
+
+        const verifyBaseUrl = process.env.AIRGO_HOTEL_PARTNER_VERIFY_URL || 'airgo-hotel-partner://verify-email';
+        const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, true);
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
+        const emailSent = await sendMailWithPreview({
+            from: `"Airgo Security" <${emailUser}>`, to: user.email,
+            subject: 'Verify your Airgo Partner Account', ...verificationMessage
+        }, false);
+
+        res.status(201).json({
+            message: emailSent
+                ? 'Partner application submitted. Verify your email while Airgo reviews your documents.'
+                : 'Partner application submitted, but the verification email could not be sent. Use resend verification from sign in.',
+            emailSent,
+            applicationId: String(user._id), applicationStatusToken, email: user.email
+        });
+    } catch (error) {
+        res.status(400).json({ message: error.message });
+    }
+});
+
+router.get('/partner-application/:id', async (req, res) => {
+    const user = await User.findById(req.params.id).select('role partnerType isApproved isEmailVerified idDocumentUrl cacCertificateUrl applicationStatusToken');
+    if (!user || user.role !== 'partner') return res.status(404).json({ message: 'Partner application not found.' });
+    if (!req.query.token || req.query.token !== user.applicationStatusToken) return res.status(403).json({ message: 'Invalid application status token.' });
+    res.json({
+        isApproved: user.isApproved === true,
+        isEmailVerified: user.isEmailVerified === true,
+        detailsReceived: true,
+        documentsReceived: Boolean(user.idDocumentUrl && user.cacCertificateUrl),
+        partnerType: user.partnerType
+    });
+});
+
+// Used on every app launch to validate both the token and current account
+// authorization. Deactivated or reclassified partners lose access immediately.
+router.get('/partner-session', authMiddleware, hotelPartnerMiddleware, async (req, res) => {
+    const user = req.user;
+    res.status(200).json({
+        user: {
+            id: user._id,
+            name: user.name,
+            email: user.email,
+            phoneNumber: user.phoneNumber,
+            role: user.role,
+            partnerType: user.partnerType,
+            businessName: user.businessName,
+            isApproved: user.isApproved
+        }
+    });
+});
+
 // ==========================================
 // 🛡️ SUPERADMIN ONLY ROUTES
 // ==========================================
 
 // 🟢 GET ALL PARTNERS & DRIVERS (For Superadmin Dashboard)
-router.get('/partners', async (req, res) => {
+router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         // Fetches partners AND drivers, hides passwords, sorts newest first
         const partners = await User.find({ role: { $in: ['partner', 'driver'] } }).select('-password').sort({ createdAt: -1 });
@@ -365,7 +545,7 @@ router.get('/partners', async (req, res) => {
 });
 
 // 🟢 APPROVE A PARTNER (For Superadmin Dashboard)
-router.put('/approve-partner/:id', async (req, res) => {
+router.put('/approve-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const partner = await User.findById(req.params.id);
         if (!partner) {
@@ -410,7 +590,7 @@ router.put('/approve-partner/:id', async (req, res) => {
 });
 
 // 🟢 TOGGLE PARTNER ACTIVE STATUS (Superadmin Kill Switch)
-router.put('/toggle-status/:id', async (req, res) => {
+router.put('/toggle-status/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const user = await User.findById(req.params.id);
         if (!user) return res.status(404).json({ message: "User not found" });
@@ -428,7 +608,7 @@ router.put('/toggle-status/:id', async (req, res) => {
 });
 
 // 🟢 DELETE A PARTNER (Soft Delete)
-router.put('/delete-partner/:id', async (req, res) => {
+router.put('/delete-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const updatedPartner = await User.findByIdAndUpdate(
             req.params.id,
@@ -442,7 +622,7 @@ router.put('/delete-partner/:id', async (req, res) => {
 });
 
 // 🟢 RESTORE A PARTNER (Add back / Soft Restore)
-router.put('/restore-partner/:id', async (req, res) => {
+router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const updatedPartner = await User.findByIdAndUpdate(
             req.params.id,
@@ -530,7 +710,9 @@ router.post('/forgot-password', async (req, res) => {
         const user = await User.findOne({ email: normalizedEmail });
         if (!user) return res.status(404).json({ message: "No account found with this email." });
 
-        const resetToken = crypto.randomBytes(32).toString('hex');
+        const resetToken = app === 'rides'
+            ? crypto.randomBytes(4).toString('hex').toUpperCase()
+            : crypto.randomBytes(32).toString('hex');
         user.resetPasswordToken = resetToken;
         user.resetPasswordExpires = Date.now() + 3600000; // 1 hour
         await user.save();
@@ -539,15 +721,16 @@ router.post('/forgot-password', async (req, res) => {
             ? (process.env.AIRGO_RIDES_RESET_URL || 'airgo-rides://reset-password')
             : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/reset-password`;
         const resetUrl = `${resetBaseUrl}?token=${encodeURIComponent(resetToken)}`;
+        const resetMessage = passwordResetEmailContent(resetUrl, resetToken, app === 'rides');
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
             to: user.email,
             subject: 'Password Reset Request',
-            html: `<p>Click <a href="${resetUrl}">here</a> to reset your password. This link is valid for 1 hour.</p>`
+            ...resetMessage,
         }, true);
 
-        res.status(200).json({ message: "Password reset link sent to your email." });
+        res.status(200).json({ message: "Password reset instructions sent to your email." });
     } catch (error) {
         res.status(500).json({ message: "Server error." });
     }
@@ -682,7 +865,7 @@ router.post('/support', async (req, res) => {
 });
 
 // 🚀 GET USER PROFILE DETAILS
-router.get('/profile/:id', async (req, res) => {
+router.get('/profile/:id', authMiddleware, accountOwnerOrAdminMiddleware, async (req, res) => {
     try {
         const user = await User.findById(req.params.id).select('-password');
         if (!user) return res.status(404).json({ message: "User not found" });
@@ -694,7 +877,7 @@ router.get('/profile/:id', async (req, res) => {
 });
 
 // 🟢 UPDATE USER PROFILE DETAILS (Task 10)
-router.put('/profile/:id', async (req, res) => {
+router.put('/profile/:id', authMiddleware, accountOwnerOrAdminMiddleware, async (req, res) => {
     try {
         const { name, email, phoneNumber, businessName, businessAddress, cacNumber, bankName, accountNumber, accountName, bankCode, city, profileImage } = req.body;
         const user = await User.findById(req.params.id);

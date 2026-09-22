@@ -4,6 +4,8 @@ const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
+const swaggerUi = require('swagger-ui-express');
+const swaggerDocument = require('./docs/swagger');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 // Route Imports
@@ -57,8 +59,23 @@ const corsOptions = {
 app.use(cors(corsOptions));
 // Need raw body for Paystack Webhook Signature Verification
 app.use(express.json({
+    limit: '25mb',
     verify: (req, res, buf) => {
         req.rawBody = buf;
+    }
+}));
+
+// Interactive Swagger documentation and the machine-readable OpenAPI document.
+app.get('/api-docs.json', (req, res) => res.json(swaggerDocument));
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument, {
+    customSiteTitle: 'Airgo API Documentation',
+    customCss: '.swagger-ui .topbar { display: none } .swagger-ui .info { margin: 32px 0 }',
+    swaggerOptions: {
+        persistAuthorization: true,
+        displayRequestDuration: true,
+        filter: true,
+        tagsSorter: 'alpha',
+        operationsSorter: 'alpha'
     }
 }));
 const bookingRouter = require('./routes/booking');
@@ -99,9 +116,11 @@ app.use('/api/locations', require('./routes/locations'));
 app.use('/api/home', require('./routes/home'));
 app.use('/api/phone', require('./routes/phone'));
 app.use('/api/payments', require('./routes/payments'));
+app.use('/api/partner', require('./routes/partner'));
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
+app.use('/uploads', express.static(path.join(__dirname, 'public/uploads')));
 
 // Root Health Check
 app.get('/', (req, res) => {

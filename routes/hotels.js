@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const Hotel = require('../models/hotel');
-const { authMiddleware, superadminMiddleware } = require('../middleware/auth');
+const { authMiddleware, hotelPartnerOrAdminMiddleware } = require('../middleware/auth');
 const { parseStayDates, parseRoomCount, remainingRooms, stayPrice } = require('../utils/stayPricing');
 
 // GET all available hotels
@@ -47,13 +47,17 @@ router.get('/', async (req, res) => {
 });
 
 // POST a new hotel (Superadmin/Partner)
-router.post('/', authMiddleware, async (req, res) => {
+router.post('/', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
         const { name, partnerId, pricePerNight } = req.body;
         if (!name || !partnerId || !pricePerNight) {
             return res.status(400).json({ error: 'Missing required fields: name, partnerId, or pricePerNight.' });
         }
-        const newHotel = new Hotel(req.body);
+        const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+        if (!isAdmin && String(partnerId) !== String(req.user._id)) {
+            return res.status(403).json({ error: 'You can only create properties for your own partner account.' });
+        }
+        const newHotel = new Hotel({ ...req.body, partnerId: isAdmin ? partnerId : String(req.user._id) });
         const savedHotel = await newHotel.save();
         res.status(201).json(savedHotel);
     } catch (err) {
@@ -104,10 +108,14 @@ router.get('/:id', async (req, res) => {
 });
 
 // DELETE a hotel
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete('/:id', authMiddleware, hotelPartnerOrAdminMiddleware, async (req, res) => {
     try {
         const hotel = await Hotel.findById(req.params.id);
         if (hotel) {
+            const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+            if (!isAdmin && String(hotel.partnerId) !== String(req.user._id)) {
+                return res.status(403).json({ error: 'You can only delete your own property.' });
+            }
             const Room = require('../models/room');
             await Room.deleteMany({ hotelName: hotel.name, partnerId: hotel.partnerId });
             await Hotel.findByIdAndDelete(req.params.id);

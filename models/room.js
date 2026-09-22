@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const roomSchema = new mongoose.Schema({
     // 🟢 Links this specific room category back to the Hotel Partner's account ID
     partnerId: { type: String, required: true },
+    propertyId: { type: String, default: '' },
     hotelName: { type: String, required: true },
     hotelAddress: { type: String }, // 🟢 NEW: Hotel brief address
     city: { type: String },
@@ -30,7 +31,11 @@ const roomSchema = new mongoose.Schema({
     }],
     isActive: { type: Boolean, default: true }, // 🟢 NEW: Manual availability toggle
     isApproved: { type: Boolean, default: false }, // 🟢 NEW: Superadmin approval status
-    isRefundable: { type: Boolean, default: true } // NEW: Refund policy toggle
+    isRefundable: { type: Boolean, default: true }, // NEW: Refund policy toggle
+    roomType: { type: String, default: '' },
+    sleeps: { type: Number, default: 1 },
+    size: { type: String, default: '' },
+    partnerAmenities: [{ type: String }]
 }, { timestamps: true });
 
 roomSchema.pre('save', function() {

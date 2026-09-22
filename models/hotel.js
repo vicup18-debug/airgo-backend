@@ -13,7 +13,22 @@ const hotelSchema = new mongoose.Schema({
     availableRooms: { type: Number, default: 1 },
     partnerId: { type: String, default: 'Admin' },
     isApproved: { type: Boolean, default: false },
-    isRefundable: { type: Boolean, default: true }
+    isRefundable: { type: Boolean, default: true },
+    propertyType: { type: String, enum: ['hotel', 'shortlet'], default: 'hotel' },
+    images: [{ type: String }],
+    partnerAmenities: [{ type: String }],
+    checkInTime: { type: String, default: '' },
+    checkOutTime: { type: String, default: '' },
+    bedrooms: { type: Number, default: 0 },
+    bathrooms: { type: Number, default: 0 },
+    maxGuests: { type: Number, default: 1 },
+    identicalUnits: { type: Number, default: 1 },
+    isActive: { type: Boolean, default: true },
+    blockedDates: [{
+        from: { type: String, required: true },
+        to: { type: String, required: true },
+        reason: { type: String, default: 'Unavailable' }
+    }]
 }, { timestamps: true });
 
 module.exports = mongoose.model('hotel', hotelSchema);
