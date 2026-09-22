@@ -89,7 +89,7 @@ router.post('/message', async (req, res) => {
             return res.status(400).json({ message: "Phone number exchange is prohibited to prevent off-platform transactions." });
         }
 
-        const senderRole = isAdmin ? 'admin' : ((isPartner || isDriver) ? 'partner' : 'client');
+        const senderRole = isAdmin ? 'admin' : (isDriver ? 'driver' : (isPartner ? 'partner' : 'client'));
 
         const newMessage = new Message({
             bookingId,

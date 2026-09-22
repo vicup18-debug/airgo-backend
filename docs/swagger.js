@@ -170,6 +170,24 @@ const spec = {
             PaymentInitializeRequest: {
                 type: 'object', required: ['bookingId'],
                 properties: { bookingId: { type: 'string' }, method: { type: 'string', example: 'card' } }
+            },
+            Rating: {
+                type: 'object', required: ['score'],
+                properties: {
+                    score: { type: 'integer', minimum: 1, maximum: 5 },
+                    review: { type: 'string', maxLength: 500 }
+                }
+            },
+            EarningsSummary: {
+                type: 'object',
+                properties: {
+                    totalEarnings: { type: 'number' }, pending: { type: 'number' },
+                    paidOut: { type: 'number' }, failed: { type: 'number' }
+                }
+            },
+            Page: {
+                type: 'object',
+                properties: { hasMore: { type: 'boolean' }, nextCursor: { type: 'string', nullable: true }, limit: { type: 'integer' } }
             }
         }
     }
@@ -271,6 +289,8 @@ add('delete', '/api/bookings/{id}', 'Bookings', 'Cancel or delete an unpaid book
 add('post', '/api/bookings/{id}/claim', 'Bookings', 'Claim a trip request', { body: { type: 'object', properties: { driverId: { type: 'string' } } }, status: '200', response: 'Booking' });
 add('put', '/api/bookings/{id}/status', 'Bookings', 'Update booking status', { body: { type: 'object', required: ['status'], properties: { status: { type: 'string' } } }, response: 'Booking' });
 ['start-trip', 'confirm-start-trip', 'end-trip', 'confirm-end-trip', 'client-confirm-payout'].forEach(action => add('put', `/api/bookings/{id}/${action}`, 'Bookings', `${action.split('-').map(x => x[0].toUpperCase() + x.slice(1)).join(' ')}`, { security: true, body: { type: 'object', additionalProperties: true }, response: 'Booking' }));
+add('put', '/api/bookings/{id}/arrived', 'Bookings', 'Record that the assigned driver has arrived', { security: true, response: { type: 'object', properties: { driverArrivedAt: { type: 'string', format: 'date-time' }, booking: ref('Booking') } } });
+add('post', '/api/bookings/{id}/ratings', 'Bookings', 'Rate the other trip participant', { security: true, body: 'Rating', response: { type: 'object' } });
 add('post', '/api/bookings/{id}/driver-offers', 'Bookings', 'Submit a driver fare offer', { security: true, body: { type: 'object', required: ['driverId', 'amount'], properties: { driverId: { type: 'string' }, amount: { type: 'number' }, vehicleDetails: { type: 'object' } } }, response: 'Booking' });
 add('put', '/api/bookings/{id}/select-driver', 'Bookings', 'Select a driver offer', { security: true, body: { type: 'object', properties: { driverId: { type: 'string' }, offerId: { type: 'string' } } }, response: 'Booking' });
 add('get', '/api/bookings/{id}/invoice', 'Bookings', 'Download a paid booking invoice', { security: true, responses: { '200': { description: 'PDF invoice', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } }, '401': { $ref: '#/components/responses/Unauthorized' }, '404': { $ref: '#/components/responses/NotFound' } } });
@@ -284,9 +304,10 @@ add('post', '/api/payments/webhook', 'Payments', 'Receive Paystack webhook event
 
 // Ride requests, cars, and drivers
 add('post', '/api/ride-requests', 'Rides', 'Create a ride request', { security: true, body: 'RideRequest', response: 'RideRequest' });
-add('get', '/api/ride-requests/available', 'Rides', 'Find pending ride requests near a driver', { security: true, parameters: [query('latitude', { type: 'number' }), query('longitude', { type: 'number' }), query('driverId')], response: { type: 'array', items: ref('RideRequest') } });
+add('get', '/api/ride-requests/available', 'Rides', 'Find pending ride requests within 5 km', { security: true, parameters: [query('lat', { type: 'number' }), query('lon', { type: 'number' })], response: { type: 'array', items: ref('RideRequest') } });
 add('get', '/api/ride-requests/user/{userId}', 'Rides', 'List a passenger’s ride requests', { security: true, response: { type: 'array', items: ref('RideRequest') } });
-add('post', '/api/ride-requests/{id}/driver-offers', 'Rides', 'Submit a fare bid', { security: true, body: { type: 'object', required: ['driverId', 'amount'], properties: { driverId: { type: 'string' }, amount: { type: 'number' }, vehicleDetails: { type: 'object' } } }, response: 'RideRequest' });
+add('post', '/api/ride-requests/{id}/driver-offers', 'Rides', 'Submit or replace the current driver’s fare bid', { security: true, body: { type: 'object', required: ['fare'], properties: { fare: { type: 'number', minimum: 1 }, vehicleDetails: { type: 'string' } } }, status: '200', response: 'RideRequest' });
+add('delete', '/api/ride-requests/{id}/driver-offers/me', 'Rides', 'Withdraw the current driver’s bid', { security: true, status: '200', response: 'RideRequest' });
 add('post', '/api/ride-requests/{id}/accept', 'Rides', 'Accept a ride request', { security: true, body: { type: 'object', additionalProperties: true }, response: 'RideRequest' });
 add('put', '/api/ride-requests/{id}/select-driver', 'Rides', 'Select a driver bid', { security: true, body: { type: 'object', properties: { driverId: { type: 'string' }, offerId: { type: 'string' } } }, response: 'RideRequest' });
 add('put', '/api/ride-requests/{id}/cancel', 'Rides', 'Cancel a ride request', { security: true, response: 'RideRequest' });
@@ -297,12 +318,26 @@ add('put', '/api/cars/{id}/approve', 'Cars', 'Approve a vehicle', { security: tr
 add('get', '/api/cars/driver/{driverId}', 'Cars', 'Get the vehicle assigned to a driver', { security: true, response: 'Car' });
 add('put', '/api/cars/{id}', 'Cars', 'Update a vehicle', { security: true, body: 'Car', response: 'Car' });
 add('delete', '/api/cars/{id}', 'Cars', 'Delete a vehicle', { security: true, status: '200' });
+add('get', '/api/driver/me', 'Drivers', 'Get the authenticated driver profile, vehicle, and rating', { security: true, response: { type: 'object' } });
+add('get', '/api/driver/vehicle', 'Drivers', 'Get the authenticated driver’s assigned vehicle', { security: true, response: 'Car' });
+add('get', '/api/driver/dashboard', 'Drivers', 'Get the driver home-screen summary', { security: true, response: { type: 'object' } });
+add('put', '/api/driver/availability', 'Drivers', 'Go online or offline', { security: true, body: { type: 'object', required: ['isOnline'], properties: { isOnline: { type: 'boolean' }, latitude: { type: 'number' }, longitude: { type: 'number' } } }, response: { type: 'object' } });
 add('put', '/api/driver/location', 'Drivers', 'Update the current driver location', { security: true, body: 'Coordinates', response: 'User' });
 add('put', '/api/driver/fcm-token', 'Drivers', 'Register a driver push token', { security: true, body: { type: 'object', required: ['fcmToken'], properties: { fcmToken: { type: 'string' } } }, response: 'User' });
+add('delete', '/api/driver/fcm-token', 'Drivers', 'Remove the driver push token during logout', { security: true, status: '200' });
+add('get', '/api/driver/trips/active', 'Drivers', 'Get the authenticated driver’s active trip', { security: true, response: { type: 'object', properties: { trip: { allOf: [ref('Booking')], nullable: true } } } });
+add('get', '/api/driver/trips', 'Drivers', 'Get paginated driver trip history', { security: true, parameters: [query('period', { type: 'string', enum: ['today', 'week', 'month', 'all'], default: 'week' }), query('status', { type: 'string', enum: ['active', 'completed', 'cancelled', 'all'] }), query('cursor', { type: 'string', format: 'date-time' }), query('limit', { type: 'integer', minimum: 1, maximum: 100 })], response: { type: 'object', properties: { trips: { type: 'array', items: ref('Booking') }, page: ref('Page') } } });
+add('get', '/api/driver/earnings/summary', 'Drivers', 'Get driver earnings totals', { security: true, parameters: [query('period', { type: 'string', enum: ['today', 'week', 'month', 'all'], default: 'week' })], response: 'EarningsSummary' });
+add('get', '/api/driver/payouts', 'Drivers', 'Get paginated driver payouts', { security: true, parameters: [query('cursor', { type: 'string', format: 'date-time' }), query('limit', { type: 'integer', minimum: 1, maximum: 100 })], response: { type: 'object' } });
+add('get', '/api/driver/wallet', 'Drivers', 'Get the escrow earnings wallet and recent transactions', { security: true, response: { type: 'object' } });
+add('get', '/api/driver/chats', 'Drivers', 'Get the driver’s conversation inbox', { security: true, parameters: [query('limit', { type: 'integer', minimum: 1, maximum: 50 })], response: { type: 'object' } });
+add('get', '/api/driver/notification-preferences', 'Drivers', 'Get driver notification preferences', { security: true, response: { type: 'object' } });
+add('put', '/api/driver/notification-preferences', 'Drivers', 'Update driver notification preferences', { security: true, body: { type: 'object', properties: { rideRequests: { type: 'boolean' }, tripUpdates: { type: 'boolean' }, chatMessages: { type: 'boolean' }, payouts: { type: 'boolean' }, promotions: { type: 'boolean' } } }, response: { type: 'object' } });
+add('put', '/api/driver/bookings/{id}/counter-offer', 'Drivers', 'Accept, reject, or counter a passenger offer', { security: true, body: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['accept', 'reject', 'counter'] }, fare: { type: 'number', minimum: 1 } } }, response: { type: 'object' } });
 
 // Chat and users
 add('get', '/api/chats/booking/{bookingId}', 'Chat', 'Get messages for a booking', { security: true, response: { type: 'array', items: { type: 'object' } } });
-add('post', '/api/chats/message', 'Chat', 'Send a booking message', { security: true, body: { type: 'object', required: ['bookingId', 'senderId', 'message'], properties: { bookingId: { type: 'string' }, senderId: { type: 'string' }, receiverId: { type: 'string' }, message: { type: 'string' } } }, response: { type: 'object' } });
+add('post', '/api/chats/message', 'Chat', 'Send a booking message', { security: true, body: { type: 'object', required: ['bookingId', 'text'], properties: { bookingId: { type: 'string' }, text: { type: 'string' } } }, response: { type: 'object' } });
 add('get', '/api/chats/active', 'Chat', 'List active booking conversations', { security: true, response: { type: 'array', items: { type: 'object' } } });
 add('put', '/api/user/fcm-token', 'Users', 'Register a user push token', { security: true, body: { type: 'object', required: ['userId', 'fcmToken'], properties: { userId: { type: 'string' }, fcmToken: { type: 'string' } } }, response: 'User' });
 add('get', '/api/user/partner/stats/{userId}', 'Users', 'Get partner dashboard statistics', { response: { type: 'object' } });

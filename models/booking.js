@@ -11,6 +11,7 @@ const bookingSchema = new mongoose.Schema({
     partnerName: { type: String },
     driverId: { type: String },
     driverName: { type: String },
+    driverArrivedAt: { type: Date },
     tripStartedAt: { type: Date },
 
     // 🟢 DATES & GUESTS
@@ -44,7 +45,7 @@ const bookingSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['Pending Escrow', 'Accepted', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Completed & Disbursed', 'Cancelled', 'Archived', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'],
+        enum: ['Pending Escrow', 'Accepted', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid', 'Paid Out', 'Confirmed', 'Completed', 'Trip Ended', 'Completed & Awaiting Disbursement', 'Completed & Disbursed', 'Cancelled', 'Archived', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'],
         default: 'Pending Escrow'
     },
     vehicleNumber: { type: String },

@@ -51,8 +51,16 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
     if (!messaging || !userId) return;
     try {
         const User = require('../models/user');
-        const user = await User.findById(userId).select('fcmToken').lean();
+        const user = await User.findById(userId).select('fcmToken notificationPreferences').lean();
         if (!user || !user.fcmToken) return;
+
+        const notificationType = String(data.type || '');
+        let preference = 'tripUpdates';
+        if (notificationType === 'ride_request') preference = 'rideRequests';
+        else if (notificationType === 'chat_message' || notificationType === 'incoming_call') preference = 'chatMessages';
+        else if (notificationType.includes('payout') || notificationType.includes('transfer')) preference = 'payouts';
+        else if (notificationType === 'promotion') preference = 'promotions';
+        if (user.notificationPreferences?.[preference] === false) return;
 
         // We now include the 'notification' key so mobile apps (iOS/Android) 
         // natively wake up and play sounds even when killed or sleeping.

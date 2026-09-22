@@ -151,6 +151,7 @@ router.post('/', async (req, res) => {
                 try {
                     // Only send FCM push to the nearby drivers found by 5km Haversine filter
                     const tokens = nearbyDrivers
+                        .filter(d => d.notificationPreferences?.rideRequests !== false)
                         .map(d => d.fcmToken)
                         .filter(token => typeof token === 'string' && token.trim().length > 0);
 
@@ -377,6 +378,38 @@ router.post('/:id/driver-offers', async (req, res) => {
     } catch (error) {
         console.error("Error submitting driver bid:", error);
         res.status(500).json({ message: "Server error submitting driver bid" });
+    }
+});
+
+// Driver withdraws their own bid while the request is still open.
+router.delete('/:id/driver-offers/me', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Unauthorized. Token missing or invalid.' });
+        if (authUser.role !== 'driver' && !['admin', 'superadmin'].includes(authUser.role)) {
+            return res.status(403).json({ message: 'Only drivers can withdraw bids.' });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) return res.status(404).json({ message: 'Ride request not found.' });
+        if (rideRequest.status !== 'pending') return res.status(409).json({ message: 'This ride request is no longer open.' });
+
+        const driverId = authUser._id.toString();
+        const before = rideRequest.driverOffers.length;
+        rideRequest.driverOffers = rideRequest.driverOffers.filter(offer => offer.driverId !== driverId);
+        if (rideRequest.driverOffers.length === before) return res.status(404).json({ message: 'You do not have an active bid on this request.' });
+        await rideRequest.save();
+
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('new_driver_bid', {
+                bookingId: rideRequest._id.toString(),
+                driverOffers: rideRequest.driverOffers
+            });
+        }
+        res.json({ message: 'Bid withdrawn successfully.', rideRequest });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not withdraw the bid.', error: error.message });
     }
 });
 

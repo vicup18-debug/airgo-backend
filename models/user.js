@@ -84,8 +84,18 @@ const userSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    onlineSince: { type: Date },
+    onlineMinutesToday: { type: Number, default: 0 },
+    onlineMinutesDate: { type: String, default: '' },
     fcmToken: {
         type: String
+    },
+    notificationPreferences: {
+        rideRequests: { type: Boolean, default: true },
+        tripUpdates: { type: Boolean, default: true },
+        chatMessages: { type: Boolean, default: true },
+        payouts: { type: Boolean, default: true },
+        promotions: { type: Boolean, default: false }
     },
 
     createdAt: { type: Date, default: Date.now }

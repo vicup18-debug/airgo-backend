@@ -11,6 +11,7 @@ const Hotel = require('../models/hotel');
 const Car = require('../models/cars'); 
 const AuditLog = require('../models/auditLog');
 const TripPayment = require('../models/tripPayment');
+const Rating = require('../models/rating');
 const crypto = require('crypto');
 const { sendPushNotification } = require('../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../utils/tripGuards');
@@ -1757,6 +1758,32 @@ router.put('/:id/status', async (req, res) => {
     }
 });
 
+// Driver arrival is tracked separately so escrow/payment status remains unchanged.
+router.put('/:id/arrived', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Unauthorized. Token missing or invalid.' });
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) return res.status(404).json({ message: 'Booking not found.' });
+
+        const isDriver = String(booking.driverId) === String(authUser._id) || String(booking.partnerId) === String(authUser._id);
+        const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
+        if (!isDriver && !isAdmin) return res.status(403).json({ message: 'Only the assigned driver can mark arrival.' });
+        if (!['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'].includes(booking.status)) {
+            return res.status(409).json({ message: `Arrival cannot be recorded while the booking is '${booking.status}'.` });
+        }
+
+        if (!booking.driverArrivedAt) {
+            booking.driverArrivedAt = new Date();
+            await booking.save();
+            broadcastBookingUpdate(req, booking);
+        }
+        res.json({ message: 'Driver arrival recorded.', driverArrivedAt: booking.driverArrivedAt, booking });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not record driver arrival.', error: error.message });
+    }
+});
+
 // 🟢 4b. PUT: Start Trip (Driver or client requests to start the trip)
 router.put('/:id/start-trip', async (req, res) => {
     try {
@@ -2114,6 +2141,59 @@ router.put('/:id/client-confirm-payout', async (req, res) => {
     } catch (error) {
         console.error("Error releasing funds:", error);
         res.status(500).json({ message: "Server error releasing funds" });
+    }
+});
+
+// A trip participant can rate the other participant once the trip has ended.
+router.post('/:id/ratings', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Unauthorized. Token missing or invalid.' });
+        const booking = await Booking.findById(req.params.id);
+        if (!booking) return res.status(404).json({ message: 'Booking not found.' });
+
+        const score = Number(req.body.score);
+        if (!Number.isInteger(score) || score < 1 || score > 5) return res.status(400).json({ message: 'score must be an integer from 1 to 5.' });
+        if (!['Completed', 'Trip Ended', 'Completed & Awaiting Disbursement', 'Completed & Disbursed', 'Paid Out'].includes(booking.status)) {
+            return res.status(409).json({ message: 'Ratings are available after the trip has ended.' });
+        }
+
+        const userId = String(authUser._id);
+        const isDriver = userId === String(booking.driverId) || userId === String(booking.partnerId);
+        const isClient = userId === String(booking.userId);
+        const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
+        if (!isDriver && !isClient && !isAdmin) return res.status(403).json({ message: 'Only trip participants can submit a rating.' });
+
+        let subjectId;
+        let subjectRole;
+        let raterRole;
+        if (isDriver && !isAdmin) {
+            subjectId = booking.userId;
+            subjectRole = 'client';
+            raterRole = 'driver';
+        } else if (isClient && !isAdmin) {
+            subjectId = booking.driverId || booking.partnerId;
+            subjectRole = 'driver';
+            raterRole = 'client';
+        } else {
+            subjectId = req.body.subjectId;
+            subjectRole = req.body.subjectRole;
+            raterRole = 'admin';
+        }
+        if (!subjectId || !['client', 'driver'].includes(subjectRole)) return res.status(400).json({ message: 'A valid rating subject is required.' });
+
+        const rating = await Rating.findOneAndUpdate(
+            { bookingId: booking._id, raterId: authUser._id, subjectId },
+            { $set: { raterRole, subjectRole, score, review: String(req.body.review || '').trim().slice(0, 500) } },
+            { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+        );
+        const [summary] = await Rating.aggregate([
+            { $match: { subjectId: rating.subjectId } },
+            { $group: { _id: null, average: { $avg: '$score' }, count: { $sum: 1 } } }
+        ]);
+        res.status(201).json({ rating, summary: { average: Number(summary.average.toFixed(1)), count: summary.count } });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not save the rating.', error: error.message });
     }
 });
 
