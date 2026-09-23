@@ -10,7 +10,8 @@
     "db:reset": "node scripts/reset-db.js",
     "db:migrate-memberships": "node scripts/migrate-app-memberships.js",
     "scripts:check-db": "node scripts/check_db.js",
-    "scripts:check-users": "node scripts/check_users.js"
+    "scripts:check-users": "node scripts/check_users.js",
+    "simulate:ride": "node scripts/simulate-ride-request.js"
   },
   "keywords": [],
   "author": "",
