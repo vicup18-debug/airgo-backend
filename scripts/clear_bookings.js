@@ -1,0 +1,1 @@
+const mongoose = require('mongoose'); require('dotenv').config(); const Room = require('../models/Room'); mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db').then(async () => { await Room.updateMany({}, { $set: { bookedDates: [], totalAllocated: 100 } }); console.log('Rooms cleared and allocated to 100.'); process.exit(0); });

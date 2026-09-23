@@ -1,6 +1,6 @@
-# Mobile stays API
+# Client mobile API
 
-Base path: `/api`. JSON requests and responses use the backend's existing conventions.
+Base path: `/api`. These endpoints are owned by `modules/client`, except property catalogue reads (`/hotels`) supplied by `modules/property-management`. Public URLs did not change during modularization. JSON requests and responses use the backend's existing conventions.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

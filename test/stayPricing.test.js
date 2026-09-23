@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseStayDates, remainingRooms, stayPrice, parseRoomCount } = require('../utils/stayPricing');
-const { normalizePhone } = require('../routes/phone');
+const { normalizePhone } = require('../modules/client/routes/phone');
 
 test('quotes the same 11% processing fee and nightly rate used by booking creation', () => {
     const room = { pricePerNight: 100000, discountPercentage: 10 };

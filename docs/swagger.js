@@ -2,9 +2,11 @@ const spec = {
     openapi: '3.0.3',
     info: {
         title: 'Airgo Backend API',
-        version: '1.0.0',
+        version: '1.2.0',
         description: [
-            'Interactive reference for the Airgo travel, accommodation, ride, and partner APIs.',
+            'Interactive reference for the Airgo client, property-management, and car-management APIs.',
+            'The codebase is a modular monolith; public endpoint paths remain stable across modules.',
+            'A person has one shared Airgo identity and may hold independently approved memberships in multiple apps.',
             '',
             'Protected operations accept a JWT as `Authorization: Bearer <token>`. Booking-scoped operations also accept the booking token returned when a guest booking is created.',
             '',
@@ -16,9 +18,16 @@ const spec = {
         { url: '/', description: 'Current server' },
         { url: 'https://airgo-backend.onrender.com', description: 'Production' }
     ],
+    'x-airgo-modules': {
+        client: { entrypoint: 'modules/client/index.js', description: 'Customer discovery, booking, payment, ride, and chat APIs' },
+        propertyManagement: { entrypoint: 'modules/property-management/index.js', description: 'Hotel and apartment inventory and partner operations' },
+        carManagement: { entrypoint: 'modules/car-management/index.js', description: 'Vehicle fleet and driver operations' },
+        core: { entrypoint: 'core/index.js', description: 'Shared authentication, user, affiliate, and newsletter APIs' }
+    },
     tags: [
         ['System', 'Health and service metadata'],
         ['Authentication', 'Account registration, login, verification, and recovery'],
+        ['App Access', 'Cross-app enrollment, sessions, roles, and approvals'],
         ['Discovery', 'Home, destination, stay, and location discovery'],
         ['Hotels', 'Hotel and property catalogue'],
         ['Rooms', 'Room inventory'],
@@ -60,7 +69,7 @@ const spec = {
         schemas: {
             Error: {
                 type: 'object',
-                properties: { message: { type: 'string' }, error: { type: 'string' } },
+                properties: { code: { type: 'string' }, message: { type: 'string' }, error: { type: 'string' } },
                 example: { message: 'The request could not be completed.' }
             },
             Message: { type: 'object', properties: { message: { type: 'string' } } },
@@ -75,18 +84,46 @@ const spec = {
             },
             AuthResponse: {
                 type: 'object',
-                properties: { token: { type: 'string' }, user: { $ref: '#/components/schemas/User' }, message: { type: 'string' } }
+                properties: {
+                    token: { type: 'string' }, user: { $ref: '#/components/schemas/User' }, message: { type: 'string' },
+                    app: { type: 'string', enum: ['client', 'vehicle', 'property'], nullable: true },
+                    membershipRole: { type: 'string' }, membership: { $ref: '#/components/schemas/AppMembership' },
+                    enrollmentRequired: { type: 'boolean' }, nextAction: { type: 'string' }
+                }
             },
             LoginRequest: {
                 type: 'object', required: ['email', 'password'],
-                properties: { email: { type: 'string', format: 'email' }, password: { type: 'string', format: 'password' } }
+                properties: {
+                    email: { type: 'string', format: 'email' }, password: { type: 'string', format: 'password' },
+                    app: { type: 'string', enum: ['client', 'vehicle', 'property', 'rides', 'hotel-partner', 'web'], description: 'Requests an app-scoped session. When omitted, the legacy role response is returned.' }
+                }
+            },
+            AppMembership: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', nullable: true }, app: { type: 'string', enum: ['client', 'vehicle', 'property'] },
+                    role: { type: 'string', enum: ['customer', 'driver', 'dispatcher', 'fleet-manager', 'car-hire-partner', 'property-owner', 'property-manager', 'property-staff'] },
+                    status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'suspended'] },
+                    organizationId: { type: 'string', nullable: true }
+                }
+            },
+            EnrollmentRequest: {
+                type: 'object', required: ['app', 'role'],
+                properties: {
+                    app: { type: 'string', enum: ['vehicle', 'property'] },
+                    role: { type: 'string', enum: ['driver', 'dispatcher', 'fleet-manager', 'car-hire-partner', 'property-owner', 'property-manager', 'property-staff'] },
+                    city: { type: 'string' }, businessName: { type: 'string' }, businessAddress: { type: 'string' },
+                    partnerType: { type: 'string', enum: ['hotel', 'apartment', 'car', 'shuttle'] },
+                    idDocumentDataUrl: { type: 'string' }, cacCertificateDataUrl: { type: 'string' },
+                    driversLicenseUrl: { type: 'string' }, vehicle: { type: 'object', additionalProperties: true }
+                }
             },
             RegisterRequest: {
-                type: 'object', required: ['email'],
+                type: 'object', required: ['name', 'email', 'password', 'phone'],
                 properties: {
                     name: { type: 'string' }, email: { type: 'string', format: 'email' }, password: { type: 'string', format: 'password', minLength: 8 },
-                    phoneNumber: { type: 'string' }, role: { type: 'string' }, city: { type: 'string' }, partnerType: { type: 'string' },
-                    businessName: { type: 'string' }, businessAddress: { type: 'string' }, app: { type: 'string', example: 'mobile' }
+                    phone: { type: 'string' }, role: { type: 'string', enum: ['client', 'partner', 'driver'] }, city: { type: 'string' }, partnerType: { type: 'string' },
+                    businessName: { type: 'string' }, businessAddress: { type: 'string' }, app: { type: 'string', enum: ['rides', 'hotel-partner', 'vehicle', 'web'], description: 'Calling application. Vehicle partner and driver registrations enter pending approval.' }
                 }
             },
             PartnerRegisterRequest: {
@@ -228,8 +265,8 @@ function add(method, path, tag, summary, options = {}) {
 add('get', '/', 'System', 'Check API health', { status: '200', response: { type: 'string', example: 'Airgo Engine is running perfectly on Production!' } });
 
 // Authentication
-add('post', '/api/auth/register', 'Authentication', 'Register a user account', { body: 'RegisterRequest', response: 'AuthResponse' });
-add('post', '/api/auth/login', 'Authentication', 'Log in', { body: 'LoginRequest', response: 'AuthResponse', status: '200' });
+add('post', '/api/auth/register', 'Authentication', 'Create a shared Airgo identity and its first app membership', { description: 'Returns ACCOUNT_EXISTS with nextAction LOGIN_AND_ENROLL when the email belongs to an existing identity.', body: 'RegisterRequest', status: '201', response: { type: 'object', properties: { message: { type: 'string' }, userId: { type: 'string' }, role: { type: 'string' }, membership: { $ref: '#/components/schemas/AppMembership' } } } });
+add('post', '/api/auth/login', 'Authentication', 'Log in to an Airgo app', { description: 'Authenticates the shared identity and resolves the independently approved membership for the requested app.', body: 'LoginRequest', response: 'AuthResponse', status: '200' });
 add('post', '/api/auth/partner-register', 'Authentication', 'Submit a hotel partner application', { body: 'PartnerRegisterRequest', response: 'AuthResponse' });
 add('post', '/api/auth/partner-login', 'Authentication', 'Log in to the hotel partner portal', { body: 'LoginRequest', response: 'AuthResponse', status: '200' });
 add('get', '/api/auth/partner-application/{id}', 'Authentication', 'Check partner application status', { parameters: [query('token', { type: 'string' }, 'Application status token')], response: { type: 'object' } });
@@ -246,6 +283,13 @@ add('delete', '/api/auth/account', 'Authentication', 'Delete and anonymize the c
 add('post', '/api/auth/resolve-bank-account', 'Authentication', 'Resolve a Nigerian bank account', { body: { type: 'object', required: ['accountNumber', 'bankCode'], properties: { accountNumber: { type: 'string' }, bankCode: { type: 'string' } } }, status: '200', response: { type: 'object' } });
 add('get', '/api/auth/partners', 'Authentication', 'List partner and driver accounts', { security: true, response: { type: 'array', items: ref('User') } });
 ['approve-partner', 'toggle-status', 'delete-partner', 'restore-partner'].forEach(action => add('put', `/api/auth/${action}/{id}`, 'Authentication', `${action.split('-').map(x => x[0].toUpperCase() + x.slice(1)).join(' ')}`, { security: true, response: 'User' }));
+
+// Shared app memberships
+add('get', '/api/access', 'App Access', 'List memberships for the authenticated identity', { security: true, response: { type: 'object', properties: { memberships: { type: 'array', items: ref('AppMembership') } } } });
+add('get', '/api/access/session/{app}', 'App Access', 'Validate an app-scoped session', { security: true, response: { type: 'object', properties: { user: ref('User'), membership: ref('AppMembership') } } });
+add('post', '/api/access/enroll', 'App Access', 'Enroll an existing identity in another Airgo app', { description: 'The caller must first authenticate the existing identity. Vehicle and property enrollments start as pending.', security: true, body: 'EnrollmentRequest', status: '201', response: { type: 'object', properties: { message: { type: 'string' }, membership: ref('AppMembership'), applicationId: { type: 'string' }, applicationStatusToken: { type: 'string' } } } });
+add('get', '/api/access/applications', 'App Access', 'List vehicle and property access applications', { security: true, response: { type: 'array', items: ref('AppMembership') } });
+add('put', '/api/access/{membershipId}/status', 'App Access', 'Approve, reject, or suspend an app membership', { security: true, body: { type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['approved', 'rejected', 'suspended'] } } }, response: 'AppMembership' });
 
 // Discovery and stays
 add('get', '/api/home', 'Discovery', 'Get featured stays and popular destinations', { response: { type: 'object' } });

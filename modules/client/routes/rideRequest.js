@@ -1,0 +1,829 @@
+const express = require('express');
+const router = express.Router();
+const jwt = require('jsonwebtoken');
+const User = require('../../../models/user');
+const Booking = require('../../../models/booking');
+const RideRequest = require('../../../models/rideRequest');
+const Car = require('../../../models/cars');
+const AppMembership = require('../../../models/appMembership');
+const { messaging, sendPushNotification } = require('../../../utils/firebase');
+const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
+const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
+
+let ioInstance = null;
+
+// Helper to get authenticated user from authorization header
+async function getAuthUser(req) {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return null;
+        }
+        const token = authHeader.split(' ')[1];
+        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (!decoded || !decoded.userId) {
+            return null;
+        }
+        const document = await User.findById(decoded.userId);
+        if (!document) return null;
+        const user = document.toObject();
+        const app = normalizeApp(decoded.app);
+        if (!app) return user;
+        const memberships = await membershipsForUser(user, app);
+        const membership = memberships.find(item => item.status === 'approved');
+        return membership ? { ...user, ...compatibleRole(membership, user), membershipRole: membership.role } : user;
+    } catch (err) {
+        return null;
+    }
+}
+
+// 🌍 Pure Mathematical Haversine Distance Calculator (km)
+function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
+    const lat1Num = parseFloat(lat1);
+    const lon1Num = parseFloat(lon1);
+    const lat2Num = parseFloat(lat2);
+    const lon2Num = parseFloat(lon2);
+
+    if (isNaN(lat1Num) || isNaN(lon1Num) || isNaN(lat2Num) || isNaN(lon2Num)) {
+        return Infinity;
+    }
+
+    const R = 6371; // Earth radius in km
+    const toRad = deg => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2Num - lat1Num);
+    const dLon = toRad(lon2Num - lon1Num);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1Num)) * Math.cos(toRad(lat2Num)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+}
+
+// 🟢 1. POST: Create a RideRequest (Client initiates "Where to?")
+router.post('/', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const {
+            userId, clientName, clientEmail, clientPhone,
+            fromAddress, toAddress, checkIn, checkOut,
+            distance, offeredPrice = '0', travelScope, city,
+            pickupCoords
+        } = req.body;
+
+        if (!fromAddress || !toAddress || !checkIn) {
+            return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn)." });
+        }
+
+        const clientUserId = userId || authUser._id.toString();
+        const clientBlockReason = await getClientBidBlockReason(clientUserId);
+        if (clientBlockReason) {
+            return res.status(409).json({ message: clientBlockReason });
+        }
+
+        let parsedPickupCoords = undefined;
+        if (pickupCoords && Array.isArray(pickupCoords.coordinates)) {
+            const lon = parseFloat(pickupCoords.coordinates[0]);
+            const lat = parseFloat(pickupCoords.coordinates[1]);
+            if (!isNaN(lon) && !isNaN(lat)) {
+                parsedPickupCoords = {
+                    type: 'Point',
+                    coordinates: [lon, lat]
+                };
+            }
+        }
+
+        const newRideRequest = new RideRequest({
+            userId: userId || authUser._id.toString(),
+            clientName: clientName || authUser.name,
+            clientEmail: clientEmail || authUser.email,
+            clientPhone: clientPhone || authUser.phoneNumber || authUser.phone || 'Not Provided',
+            fromAddress,
+            toAddress,
+            checkIn,
+            checkOut: checkOut || checkIn,
+            distance: Number(distance) || 0,
+            offeredPrice,
+            travelScope: travelScope || 'Intra-City',
+            city: city || '',
+            status: 'pending',
+            pickupCoords: parsedPickupCoords
+        });
+
+        const savedRequest = await newRideRequest.save();
+
+        // 🎯 STAGE 1: Pure Mathematical Haversine 5km Proximity Filtering
+        let nearbyDrivers = [];
+        if (parsedPickupCoords && Array.isArray(parsedPickupCoords.coordinates) && parsedPickupCoords.coordinates.length === 2) {
+            const [pickupLon, pickupLat] = parsedPickupCoords.coordinates;
+            try {
+                const membershipDriverIds = await AppMembership.distinct('userId', {
+                    app: 'vehicle', role: { $in: ['driver', 'dispatcher'] }, status: 'approved'
+                });
+                const allDrivers = await User.find({
+                    isActive: { $ne: false }, isDeleted: { $ne: true },
+                    $or: [{ role: 'driver', isApproved: { $ne: false } }, { _id: { $in: membershipDriverIds } }]
+                });
+
+                // Strictly filter only drivers located <= 5.0 km from the client
+                nearbyDrivers = allDrivers.filter(driver => {
+                    if (!driver.currentLocation || !Array.isArray(driver.currentLocation.coordinates) || driver.currentLocation.coordinates.length < 2) {
+                        return false;
+                    }
+                    const [dLon, dLat] = driver.currentLocation.coordinates;
+                    if (dLon === 0 && dLat === 0) return false;
+
+                    const distKm = calculateHaversineDistanceKm(pickupLat, pickupLon, dLat, dLon);
+                    console.log(`📏 Proximity check: Driver ${driver.name || 'Driver'} (${driver._id}) is ${distKm.toFixed(2)}km from pickup.`);
+                    return distKm <= 5.0; // Strictly 5.0 km or less
+                });
+
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} drivers strictly within 5km.`);
+            } catch (queryErr) {
+                console.error("Proximity query error:", queryErr);
+            }
+        }
+
+        // Broadcast real-time websocket event ONLY to nearby drivers within 5.0km
+        const io = req.app.get('io');
+        if (io && nearbyDrivers.length > 0) {
+            nearbyDrivers.forEach(driver => {
+                const driverRoom = driver._id.toString();
+                io.to(driverRoom).emit('new_booking_request', savedRequest);
+                console.log(`📡 WebSocket: Sniper dispatched ride request to nearby driver room: ${driverRoom}`);
+            });
+        }
+
+        // Broadcast FCM Push Notifications in the background ONLY to nearby drivers
+        if (messaging && nearbyDrivers.length > 0) {
+            (async () => {
+                try {
+                    // Only send FCM push to the nearby drivers found by 5km Haversine filter
+                    const tokens = nearbyDrivers
+                        .filter(d => d.notificationPreferences?.rideRequests !== false)
+                        .map(d => d.fcmToken)
+                        .filter(token => typeof token === 'string' && token.trim().length > 0);
+
+                    if (tokens.length > 0) {
+                        const payload = {
+                            notification: {
+                                title: "🚕 New Ride Request Available!",
+                                body: `From: ${savedRequest.fromAddress.split(',')[0]} ➔ ${savedRequest.toAddress.split(',')[0]}`
+                            },
+                            data: {
+                                bookingId: savedRequest._id.toString(),
+                                click_action: '/driver',
+                                type: 'ride_request'
+                            },
+                            android: {
+                                priority: 'high',
+                                notification: {
+                                    sound: 'notification.wav',
+                                    channelId: 'airgo-ride-requests'
+                                }
+                            },
+                            apns: {
+                                headers: { 'apns-priority': '10' },
+                                payload: {
+                                    aps: {
+                                        sound: 'notification.wav',
+                                        contentAvailable: true
+                                    }
+                                }
+                            },
+                            tokens: tokens
+                        };
+                        const response = await messaging.sendEachForMulticast(payload);
+                        console.log(`📡 FCM Push: Sent to ${nearbyDrivers.length} nearby drivers — ${response.successCount} delivered, ${response.failureCount} failed.`);
+                    }
+                } catch (pushErr) {
+                    console.error("❌ FCM Push Alert Error:", pushErr);
+                }
+            })();
+        }
+
+        res.status(201).json({
+            message: "Ride request created successfully!",
+            rideRequestId: savedRequest._id.toString(),
+            rideRequest: savedRequest
+        });
+    } catch (error) {
+        console.error("Error creating ride request:", error);
+        res.status(500).json({ message: "Server error creating ride request" });
+    }
+});
+
+// 🟢 2. GET: Retrieve Available Ride Requests (Strict Pure Haversine 5.0km Filter)
+router.get('/available', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (user.role !== 'driver' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Access restricted to drivers." });
+        }
+
+        const query = { status: 'pending' };
+        const requests = await RideRequest.find(query).sort({ createdAt: -1 });
+
+        // If requester is a driver, enforce STRICT 5.0 km radius based on driver's live GPS coordinates
+        if (user.role === 'driver') {
+            // Determine driver's live coordinates (from query params or database record)
+            let driverLat = parseFloat(req.query.lat);
+            let driverLon = parseFloat(req.query.lon);
+
+            if (isNaN(driverLat) || isNaN(driverLon)) {
+                if (user.currentLocation && Array.isArray(user.currentLocation.coordinates) && user.currentLocation.coordinates.length === 2) {
+                    driverLon = parseFloat(user.currentLocation.coordinates[0]);
+                    driverLat = parseFloat(user.currentLocation.coordinates[1]);
+                }
+            } else {
+                // If coordinates passed in query, update driver's currentLocation and isOnline in DB asynchronously
+                User.findByIdAndUpdate(user._id, {
+                    isOnline: true,
+                    currentLocation: {
+                        type: 'Point',
+                        coordinates: [driverLon, driverLat]
+                    }
+                }).catch(err => console.error("Error updating driver location from available query:", err));
+            }
+
+            const hasValidDriverCoords = !isNaN(driverLat) && !isNaN(driverLon) && (driverLat !== 0 || driverLon !== 0);
+
+            if (hasValidDriverCoords) {
+                const filteredRequests = requests.filter(reqDoc => {
+                    if (reqDoc.pickupCoords && Array.isArray(reqDoc.pickupCoords.coordinates) && reqDoc.pickupCoords.coordinates.length >= 2) {
+                        const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
+                        if (pLon !== 0 || pLat !== 0) {
+                            const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
+                            console.log(`📏 Driver Proximity Check (${reqDoc._id}): ${distKm.toFixed(2)}km`);
+                            return distKm <= 5.0; // Strictly 5.0km or less
+                        }
+                    }
+                    return false; // Exclude if pickup coordinates cannot be verified
+                });
+                return res.status(200).json(filteredRequests);
+            } else {
+                // If driver has no verified GPS coordinates, return empty list to protect proximity integrity
+                return res.status(200).json([]);
+            }
+        }
+
+        res.status(200).json(requests);
+    } catch (error) {
+        console.error("Error fetching available ride requests:", error);
+        res.status(500).json({ message: "Error fetching available ride requests" });
+    }
+});
+
+// 🟢 3. GET: Retrieve Pending Ride Requests for a specific client
+router.get('/user/:userId', async (req, res) => {
+    try {
+        const user = await getAuthUser(req);
+        if (!user) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const requestedUserId = req.params.userId;
+        if (user.role !== 'admin' && user._id.toString() !== requestedUserId) {
+            return res.status(403).json({ message: "Forbidden. Access to other users' requests is restricted." });
+        }
+
+        const requests = await RideRequest.find({ userId: requestedUserId, status: 'pending' }).sort({ createdAt: -1 });
+        res.status(200).json(requests);
+    } catch (error) {
+        console.error("Error fetching user ride requests:", error);
+        res.status(500).json({ message: "Error fetching user ride requests" });
+    }
+});
+
+// 🟢 4. POST: Submit a Driver Bid / Counter-Offer on a RideRequest
+router.post('/:id/driver-offers', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can submit bids." });
+        }
+
+        const { fare, vehicleDetails } = req.body;
+        if (!fare) {
+            return res.status(400).json({ message: "Fare is required." });
+        }
+
+        const sanitizedFare = parseInt(String(fare).replace(/[^0-9]/g, ''), 10);
+        if (isNaN(sanitizedFare) || sanitizedFare <= 0) {
+            return res.status(400).json({ message: "Invalid fare amount." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found" });
+        }
+
+        if (rideRequest.status !== 'pending') {
+            return res.status(400).json({ message: "Bids can only be submitted for pending ride requests." });
+        }
+
+        const driverId = authUser._id.toString();
+        const driverBlockReason = await getDriverBidBlockReason(driverId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (driverBlockReason) {
+            return res.status(409).json({ message: driverBlockReason });
+        }
+        // Look up vehicle assigned to the driver
+        const car = await Car.findOne({ driverId });
+        const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
+
+        // Remove any existing bid by this driver
+        rideRequest.driverOffers = rideRequest.driverOffers.filter(o => o.driverId !== driverId);
+        
+        rideRequest.driverOffers.push({
+            driverId,
+            driverName: authUser.name,
+            driverEmail: authUser.email,
+            driverPhone: authUser.phoneNumber || authUser.phone || '',
+            driverPhoto: authUser.profileImageUrl || '',
+            fare: sanitizedFare,
+            vehicleDetails: resolvedVehicleDetails,
+            vehicleImage: car ? (car.image || '') : '',
+            vehicleType: car ? (car.type || '') : '',
+            vehicleCapacity: car ? (car.capacity || '') : '',
+            vehicleFeatures: car ? (car.features || '') : ''
+        });
+
+        await rideRequest.save();
+
+        // Broadcast real-time websocket event to the client room
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('new_driver_bid', {
+                bookingId: rideRequest._id.toString(),
+                driverOffers: rideRequest.driverOffers
+            });
+            console.log(`📡 WebSocket: New driver bid broadcast to booking_${rideRequest._id}`);
+        }
+
+        // FCM background push — wakes client if phone is asleep
+        setImmediate(async () => {
+            try {
+                const rawPrice = parseInt(String(sanitizedFare).replace(/[^0-9]/g, ''), 10);
+                await sendPushNotification(
+                    rideRequest.userId,
+                    '🚗 New Driver Bid Received!',
+                    `A driver offered ₦${rawPrice.toLocaleString()} for your ride. Open the app to review.`,
+                    { bookingId: rideRequest._id.toString(), type: 'new_driver_bid', click_action: '/dashboard' }
+                );
+            } catch (e) { console.error('FCM bid push error:', e.message); }
+        });
+
+        res.status(200).json({ message: "Fare offer submitted successfully!", rideRequest });
+    } catch (error) {
+        console.error("Error submitting driver bid:", error);
+        res.status(500).json({ message: "Server error submitting driver bid" });
+    }
+});
+
+// Driver withdraws their own bid while the request is still open.
+router.delete('/:id/driver-offers/me', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Unauthorized. Token missing or invalid.' });
+        if (authUser.role !== 'driver' && !['admin', 'superadmin'].includes(authUser.role)) {
+            return res.status(403).json({ message: 'Only drivers can withdraw bids.' });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) return res.status(404).json({ message: 'Ride request not found.' });
+        if (rideRequest.status !== 'pending') return res.status(409).json({ message: 'This ride request is no longer open.' });
+
+        const driverId = authUser._id.toString();
+        const before = rideRequest.driverOffers.length;
+        rideRequest.driverOffers = rideRequest.driverOffers.filter(offer => offer.driverId !== driverId);
+        if (rideRequest.driverOffers.length === before) return res.status(404).json({ message: 'You do not have an active bid on this request.' });
+        await rideRequest.save();
+
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('new_driver_bid', {
+                bookingId: rideRequest._id.toString(),
+                driverOffers: rideRequest.driverOffers
+            });
+        }
+        res.json({ message: 'Bid withdrawn successfully.', rideRequest });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not withdraw the bid.', error: error.message });
+    }
+});
+
+// 🟢 5. POST: Driver Accept Client Bid (Directly converts RideRequest to active Booking)
+router.post('/:id/accept', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        if (authUser.role !== 'driver' && authUser.role !== 'admin') {
+            return res.status(403).json({ message: "Forbidden. Only drivers can accept requests." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        if (rideRequest.status !== 'pending') {
+            return res.status(400).json({ message: "Ride request has already been claimed or cancelled." });
+        }
+
+        const driverId = authUser._id.toString();
+        const driverBlockReason = await getDriverBidBlockReason(driverId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (driverBlockReason) {
+            return res.status(409).json({ message: driverBlockReason });
+        }
+
+        // Look up assigned vehicle and owner
+        const car = await Car.findOne({ driverId });
+        const partnerId = car ? car.partnerId : driverId;
+        const vehicleNumber = car ? car.vehicleNumber : (authUser.vehicleNumber || 'ABJ-888-GW');
+
+        const driverName = authUser.name;
+        let partnerName = driverName;
+        if (partnerId !== driverId) {
+            const partnerUser = await User.findById(partnerId);
+            if (partnerUser) {
+                partnerName = partnerUser.name;
+            }
+        }
+
+        // 1. Create a Booking document
+        const fromShort = rideRequest.fromAddress.split(',')[0];
+        const toShort = rideRequest.toAddress.split(',')[0];
+        const grossPrice = parseFloat(rideRequest.offeredPrice.replace(/[^0-9.-]+/g,"")) || 0;
+        
+        const commissionAmount = Math.round(grossPrice * 0.11);
+        const netPayout = grossPrice - commissionAmount;
+
+        const newBooking = new Booking({
+            userId: rideRequest.userId,
+            itemId: 'taxi_ride', // placeholder ID
+            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemType: 'car',
+            partnerId: partnerId,
+            partnerName: partnerName,
+            driverId: driverId,
+            driverName: driverName,
+            checkIn: rideRequest.checkIn,
+            checkOut: rideRequest.checkOut,
+            guests: 1,
+            totalPrice: grossPrice.toLocaleString(),
+            commissionAmount,
+            netPayout,
+            status: 'Pending Escrow',
+            clientName: rideRequest.clientName,
+            clientEmail: rideRequest.clientEmail,
+            clientPhone: rideRequest.clientPhone,
+            deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            vehicleNumber,
+            rentalType: 'Chauffeur Driven',
+            fuelPlan: 'Self Fueling',
+            travelScope: rideRequest.travelScope,
+            city: rideRequest.city || '',
+            isOffer: false,
+            offerStatus: 'None'
+        });
+
+        const savedBooking = await newBooking.save();
+
+        // 2. Update RideRequest status
+        rideRequest.status = 'accepted';
+        await rideRequest.save();
+
+        // 3. Broadcast WebSocket events
+        const io = req.app.get('io');
+        if (io) {
+            // Broadcast Pending Escrow to client — driver accepted at offered price
+            io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
+                _id: rideRequest._id.toString(),
+                status: 'Pending Escrow',
+                offerStatus: 'Accepted',
+                booking: savedBooking
+            });
+            // Send booking_claimed to remove it from other drivers' screens
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+            console.log(`📡 WebSocket: RideRequest accepted and converted. Broadcasted notifications.`);
+        }
+
+        // FCM background push to client — phone may be sleeping
+        setImmediate(async () => {
+            try {
+                const rawPrice = parseFloat((rideRequest.offeredPrice || '').replace(/[^0-9.-]+/g, '')) || 0;
+                await sendPushNotification(
+                    rideRequest.userId,
+                    '✅ Driver Accepted Your Ride!',
+                    `Your driver is on the way. Tap to complete escrow payment of ₦${rawPrice.toLocaleString()}.`,
+                    { bookingId: savedBooking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
+                );
+            } catch (e) { console.error('FCM accept push error:', e.message); }
+        });
+
+        res.status(200).json({
+            message: "Ride request accepted and booking created successfully!",
+            booking: savedBooking
+        });
+    } catch (error) {
+        console.error("Error accepting ride request:", error);
+        res.status(500).json({ message: "Server error accepting ride request" });
+    }
+});
+
+// 🟢 6. PUT: Client Accept Driver Offer / Submit Counter (Converts RideRequest to Booking)
+router.put('/:id/select-driver', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        const isClient = authUser._id.toString() === rideRequest.userId;
+        const isAdmin = (['admin', 'superadmin'].includes(authUser.role));
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the requesting client can select the driver." });
+        }
+
+        const { driverId, counterFare } = req.body;
+        if (!driverId) {
+            return res.status(400).json({ message: "Driver ID is required." });
+        }
+
+        const clientBlockReason = await getClientBidBlockReason(rideRequest.userId, {
+            excludeRideRequestId: rideRequest._id.toString()
+        });
+        if (clientBlockReason) {
+            return res.status(409).json({ message: clientBlockReason });
+        }
+
+        const selectedOffer = rideRequest.driverOffers.find(o => o.driverId === driverId);
+        if (!selectedOffer && !counterFare) {
+            return res.status(404).json({ message: "Selected driver offer not found." });
+        }
+
+        // Look up driver User record
+        const driverUser = await User.findById(driverId);
+        const driverName = driverUser ? driverUser.name : (selectedOffer ? selectedOffer.driverName : 'Driver');
+
+        // Look up assigned vehicle and owner
+        const car = await Car.findOne({ driverId });
+        const partnerId = car ? car.partnerId : driverId;
+        let partnerName = driverName;
+        if (partnerId !== driverId) {
+            const partnerUser = await User.findById(partnerId);
+            if (partnerUser) {
+                partnerName = partnerUser.name;
+            }
+        }
+
+        // 1. Create a Booking document
+        const fromShort = rideRequest.fromAddress.split(',')[0];
+        const toShort = rideRequest.toAddress.split(',')[0];
+        
+        let grossPrice;
+        let isOffer = false;
+        let offerStatus = 'None';
+        
+        if (counterFare) {
+            const sanitizedCounterFare = parseInt(String(counterFare).replace(/[^0-9]/g, ''), 10);
+            if (isNaN(sanitizedCounterFare) || sanitizedCounterFare <= 0) {
+                return res.status(400).json({ message: "Invalid counter fare offer." });
+            }
+            grossPrice = sanitizedCounterFare;
+            isOffer = true;
+            offerStatus = 'Pending Partner';
+        } else {
+            // Direct accept — client accepted the driver's quoted fare.
+            // Set offerStatus = 'Accepted' in the DB so the dashboard's
+            // fetchMyBookings reads the correct state and shows the Paystack
+            // payment button immediately (previously left as 'None', which
+            // caused the Paystack button to stay hidden after re-fetch).
+            grossPrice = selectedOffer.fare;
+            isOffer = true;
+            offerStatus = 'Accepted';
+        }
+        
+        const commissionAmount = Math.round(grossPrice * 0.11);
+        const netPayout = grossPrice - commissionAmount;
+
+        const newBooking = new Booking({
+            userId: rideRequest.userId,
+            itemId: 'taxi_ride',
+            rideRequestId: rideRequest._id.toString(),
+            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemType: 'car',
+            partnerId: partnerId,
+            partnerName: partnerName,
+            driverId: driverId,
+            driverName: driverName,
+            checkIn: rideRequest.checkIn,
+            checkOut: rideRequest.checkOut,
+            guests: 1,
+            totalPrice: grossPrice.toLocaleString(),
+            commissionAmount,
+            netPayout,
+            status: 'Pending Escrow',
+            clientName: rideRequest.clientName,
+            clientEmail: rideRequest.clientEmail,
+            clientPhone: rideRequest.clientPhone,
+            deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            vehicleNumber: selectedOffer ? (selectedOffer.vehicleDetails || 'ABJ-888-GW') : 'ABJ-888-GW',
+            rentalType: 'Chauffeur Driven',
+            fuelPlan: 'Self Fueling',
+            travelScope: rideRequest.travelScope,
+            city: rideRequest.city || '',
+            isOffer,
+            offerStatus
+        });
+
+        const savedBooking = await newBooking.save();
+
+        // 2. Update RideRequest status
+        rideRequest.status = 'accepted';
+        await rideRequest.save();
+
+        // 3. Broadcast WebSocket events
+        // ─────────────────────────────────────────────────────────────────────
+        // FIX: The emitted status must always reflect the REAL DB state so the
+        // UI renders the correct screens.
+        //
+        // • Direct select (no counter)  → status='Pending Escrow', offerStatus='Accepted'
+        //   Client sees the Paystack payment button immediately.
+        //
+        // • Counter-offer path          → status='Pending Escrow', offerStatus='Pending Partner'
+        //   Client is redirected to the dashboard where they await the driver's
+        //   Accept/Reject/Counter response. The Paystack button stays hidden
+        //   until offerStatus reaches 'Accepted'.
+        // ─────────────────────────────────────────────────────────────────────
+        const io = req.app.get('io');
+        const broadcastOfferStatus = counterFare ? 'Pending Partner' : 'Accepted';
+        if (io) {
+            io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
+                _id: rideRequest._id.toString(),
+                status: 'Pending Escrow',
+                offerStatus: broadcastOfferStatus,
+                booking: savedBooking
+            });
+            if (savedBooking.partnerId) {
+                io.to(`partner_${savedBooking.partnerId}`).emit('booking_updated', savedBooking);
+            }
+            if (savedBooking.driverId) {
+                io.to(savedBooking.driverId).emit('booking_updated', savedBooking);
+            }
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+            console.log(`📡 WebSocket: Driver offer selected by client. Status=${broadcastOfferStatus}. Broadcasted notifications.`);
+        }
+
+        // FCM background push — wakes driver's sleeping device
+        setImmediate(async () => {
+            try {
+                if (counterFare) {
+                    // Client sent a counter-offer; notify driver to review it
+                    const rawCounter = parseInt(String(counterFare).replace(/[^0-9]/g, ''), 10);
+                    await sendPushNotification(
+                        driverId,
+                        '💬 Counter-Offer From Passenger!',
+                        `The passenger countered at ₦${rawCounter.toLocaleString()}. Open the app to accept, reject, or counter.`,
+                        { bookingId: savedBooking._id.toString(), type: 'client_counter', click_action: '/driver' }
+                    );
+                } else {
+                    // Client accepted the driver's price directly
+                    const rawPrice = parseFloat((rideRequest.offeredPrice || '').replace(/[^0-9.-]+/g, '')) || 0;
+                    await sendPushNotification(
+                        driverId,
+                        '🎉 Passenger Selected You!',
+                        `Your fare of ₦${rawPrice.toLocaleString()} was accepted. Awaiting escrow payment.`,
+                        { bookingId: savedBooking._id.toString(), type: 'driver_selected', click_action: '/driver' }
+                    );
+                }
+            } catch (e) { console.error('FCM select-driver push error:', e.message); }
+        });
+
+        res.status(200).json({
+            message: "Driver bid accepted and booking created successfully!",
+            booking: savedBooking
+        });
+    } catch (error) {
+        console.error("Error accepting driver bid:", error);
+        res.status(500).json({ message: "Server error accepting driver bid" });
+    }
+});
+
+// 🟢 7. PUT: Cancel a RideRequest
+router.put('/:id/cancel', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) {
+            return res.status(404).json({ message: "Ride request not found." });
+        }
+
+        const isClient = authUser._id.toString() === rideRequest.userId;
+        const isAdmin = (['admin', 'superadmin'].includes(authUser.role));
+        if (!isClient && !isAdmin) {
+            return res.status(403).json({ message: "Forbidden. Only the client can cancel the request." });
+        }
+
+        rideRequest.status = 'cancelled';
+        await rideRequest.save();
+
+        // Find associated pending bookings. Fallback to userId & checkIn if rideRequestId is missing on older bookings.
+        const activeBookings = await Booking.find({
+            $or: [
+                { rideRequestId: rideRequest._id.toString() },
+                { userId: rideRequest.userId, checkIn: rideRequest.checkIn }
+            ],
+            status: 'Pending Escrow'
+        });
+
+        const io = req.app.get('io');
+        
+        for (let b of activeBookings) {
+            b.status = 'Cancelled';
+            b.offerStatus = 'Rejected';
+            await b.save();
+            if (io) {
+                io.to('drivers_room').emit('booking_cancelled', { bookingId: b._id.toString() });
+                io.to(`booking_${b._id}`).emit('booking_cancelled', { bookingId: b._id.toString() });
+            }
+        }
+
+        // Notify drivers to clear it from dashboard
+        if (io) {
+            io.to('drivers_room').emit('booking_claimed', { bookingId: rideRequest._id.toString() });
+        }
+
+        res.status(200).json({ message: "Ride request cancelled successfully.", rideRequest });
+    } catch (error) {
+        console.error("Error cancelling ride request:", error);
+        res.status(500).json({ message: "Server error cancelling ride request" });
+    }
+});
+
+const autoCancelPendingRideRequests = async () => {
+    try {
+        const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
+        const expiredRequests = await RideRequest.find({
+            status: { $in: ['pending', 'Pending'] },
+            createdAt: { $lt: twentyMinutesAgo }
+        });
+
+        if (expiredRequests.length > 0) {
+            console.log(`⏰ Found ${expiredRequests.length} expired pending ride requests to auto-cancel.`);
+            for (let request of expiredRequests) {
+                try {
+                    request.status = 'cancelled';
+                    await request.save();
+                    
+                    if (ioInstance) {
+                        ioInstance.to('drivers_room').emit('booking_claimed', { bookingId: request._id.toString() });
+                    }
+
+                    console.log(`❌ Auto-cancelled expired ride request ${request._id}`);
+                } catch (err) {
+                    console.error(`Error auto-cancelling expired ride request ${request._id}:`, err);
+                }
+            }
+        }
+    } catch (error) {
+        console.error("Error running auto-cancellation for ride requests:", error);
+    }
+};
+
+setInterval(autoCancelPendingRideRequests, 60 * 1000);
+
+router.setIo = (io) => {
+    ioInstance = io;
+};
+
+module.exports = router;

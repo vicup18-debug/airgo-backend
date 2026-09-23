@@ -8,11 +8,11 @@ const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('./docs/swagger');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
-// Route Imports
-const authRoutes = require('./routes/auth');
-const hotelRoutes = require('./routes/hotels');
-const roomRoutes = require('./routes/rooms');
-const carRoutes = require('./routes/cars');
+// Modular route registrars
+const { registerCoreRoutes } = require('./core');
+const clientModule = require('./modules/client');
+const { registerPropertyManagementRoutes } = require('./modules/property-management');
+const { registerCarManagementRoutes } = require('./modules/car-management');
 const Booking = require('./models/booking');
 
 // Initialize App
@@ -78,10 +78,6 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument, {
         operationsSorter: 'alpha'
     }
 }));
-const bookingRouter = require('./routes/booking');
-const rideRequestRouter = require('./routes/rideRequest');
-app.use('/api/bookings', require('./routes/mobileBooking'));
-app.use('/api/bookings', bookingRouter);
 
 // ==========================================
 // ⚡ SECURE WEBSOCKETS SETUP
@@ -93,30 +89,15 @@ const io = new Server(server, {
     }
 });
 app.set('io', io);
-bookingRouter.setIo(io);
-rideRequestRouter.setIo(io);
+clientModule.connectClientRealtime(io);
 
 // ==========================================
 // 🛣️ ROUTE MOUNTING
 // ==========================================
-app.use('/api/auth', authRoutes);
-app.use('/api/hotels', hotelRoutes);
-app.use('/api/rooms', roomRoutes);
-app.use('/api/cars', carRoutes);
-app.use('/api/newsletter', require('./routes/newsletter'));
-app.use('/api/affiliates', require('./routes/affiliates'));
-app.use('/api/chats', require('./routes/chats'));
-app.use('/api/coupons', require('./routes/coupons'));
-app.use('/api/ride-requests', rideRequestRouter);
-app.use('/api/driver', require('./routes/driver'));
-app.use('/api/user', require('./routes/user')); // Mobile FCM token registration
-app.use('/api/stays', require('./routes/stays'));
-app.use('/api/destinations', require('./routes/destinations'));
-app.use('/api/locations', require('./routes/locations'));
-app.use('/api/home', require('./routes/home'));
-app.use('/api/phone', require('./routes/phone'));
-app.use('/api/payments', require('./routes/payments'));
-app.use('/api/partner', require('./routes/partner'));
+registerCoreRoutes(app);
+clientModule.registerClientRoutes(app);
+registerPropertyManagementRoutes(app);
+registerCarManagementRoutes(app);
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -130,7 +111,7 @@ app.get('/', (req, res) => {
 // ==========================================
 // 📦 INLINE BOOKING SYSTEM LOGIC
 // ==========================================
-// (Bookings are fully managed by routes/booking.js)
+// (Bookings are managed by modules/client/routes/booking.js)
 
 // ==========================================
 // 💳 PAYSTACK WEBHOOK
@@ -153,8 +134,7 @@ app.post('/api/payments/webhook', async (req, res) => {
                     const expected = target && Math.round(Number(String(target.totalPrice).replace(/[^0-9.-]/g, '')) * 100);
                     if (target && expected === event.data.amount &&
                         (!target.paymentReference || target.paymentReference === reference)) {
-                        const { confirmBookingPayment } = require('./routes/booking');
-                        const booking = await confirmBookingPayment(bookingId, reference);
+                        const booking = await clientModule.bookingRouter.confirmBookingPayment(bookingId, reference);
                         if (booking) console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
                     } else {
                         console.error(`Paystack payment did not match booking ${bookingId}.`);

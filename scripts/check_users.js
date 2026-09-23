@@ -1,0 +1,1 @@
+const mongoose = require('mongoose'); require('dotenv').config(); const User = require('../models/user'); mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db').then(async () => { const users = await User.find({}, {email: 1, phoneNumber: 1}); console.log(users); process.exit(0); });

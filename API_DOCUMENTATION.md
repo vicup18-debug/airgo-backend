@@ -14,37 +14,53 @@ This document provides a comprehensive reference for all backend and frontend AP
 - **Push Notifications**: Firebase Cloud Messaging (FCM) Admin SDK
 - **Transactional Emails**: Nodemailer (SMTP / Gmail) and Resend HTTPS API (Port 443)
 - **Frontend App Router**: Next.js 15 (`app/` and `airgo-web/`)
-- **Mobile Client**: Expo / React Native
+- **Mobile Apps**: Expo / React Native
+
+### Modular ownership
+
+The backend is one deployable modular monolith with three product modules. Existing API URLs are unchanged.
+
+| Module | Mobile app | API areas |
+|---|---|---|
+| `modules/client` | Customer app | `/api/home`, `/api/stays`, `/api/destinations`, `/api/locations`, `/api/bookings`, `/api/payments`, `/api/ride-requests`, `/api/chats`, `/api/coupons`, `/api/phone` |
+| `modules/property-management` | Hotel and apartment management | `/api/hotels`, `/api/rooms`, `/api/partner` |
+| `modules/car-management` | Car and driver management | `/api/cars`, `/api/driver` |
+
+Cross-application routes for authentication, app memberships, users, affiliates, and newsletters live in `core`. Shared Mongoose models remain centralized because current booking and payment workflows cross module boundaries. See `docs/ARCHITECTURE.md` for dependency and placement rules.
+
 
 ### Authentication & Authorization Headers
 Protected endpoints require an `Authorization` header with a JSON Web Token (JWT):
 ```http
 Authorization: Bearer <jwt_token>
 ```
-User roles supported across the platform:
-- `client` / `user`: End-user making hotel reservations and requesting rides.
-- `partner`: Hotel, apartment, or vehicle fleet owner.
-- `driver`: Assigned vehicle operator or independent taxi driver.
-- `admin` / `superadmin`: Platform management, verification, and disbursement approval.
+An email identifies one shared Airgo user. App access is represented by independent memberships:
+
+- Client: `customer`
+- Vehicle: `driver`, `dispatcher`, `fleet-manager`, `car-hire-partner`
+- Property: `property-owner`, `property-manager`, `property-staff`
+
+Vehicle and property memberships can be `pending`, `approved`, `rejected`, or `suspended` without affecting access to another app. Legacy `client`, `partner`, and `driver` response roles remain during migration.
 
 ---
 
 ## 📑 Table of Contents
 1. [Core & Payment Webhooks](#1-core--payment-webhooks)
 2. [Authentication & Profile Management (`/api/auth`)](#2-authentication--profile-management-apiauth)
-3. [User & Bank Account Operations (`/api/user`)](#3-user--bank-account-operations-apiuser)
-4. [Ride Requests & Real-Time Driver Bidding (`/api/ride-requests`)](#4-ride-requests--real-time-driver-bidding-apiride-requests)
-5. [Bookings & Escrow System (`/api/bookings`)](#5-bookings--escrow-system-apibookings)
-6. [Vehicles & Shuttles (`/api/cars`)](#6-vehicles--shuttles-apicars)
-7. [Hotels & Accommodations (`/api/hotels`)](#7-hotels--accommodations-apihotels)
-8. [Room Inventory (`/api/rooms`)](#8-room-inventory-apirooms)
-9. [Driver Telemetry & Location (`/api/driver`)](#9-driver-telemetry--location-apidriver)
-10. [In-App Messaging & Chat (`/api/chats`)](#10-in-app-messaging--chat-apichats)
-11. [Real-Time WebSocket Events (Socket.io)](#11-real-time-websocket-events-socketio)
-12. [Affiliate System (`/api/affiliates`)](#12-affiliate-system-apiaffiliates)
-13. [Coupons & Promotions (`/api/coupons`)](#13-coupons--promotions-apicoupons)
-14. [Newsletter & Broadcasts (`/api/newsletter`)](#14-newsletter--broadcasts-apinewsletter)
-15. [Next.js App Router Helper Routes](#15-nextjs-app-router-helper-routes)
+3. [App Memberships (`/api/access`)](#3-app-memberships-apiaccess)
+4. [User & Bank Account Operations (`/api/user`)](#4-user--bank-account-operations-apiuser)
+5. [Ride Requests & Real-Time Driver Bidding (`/api/ride-requests`)](#5-ride-requests--real-time-driver-bidding-apiride-requests)
+6. [Bookings & Escrow System (`/api/bookings`)](#6-bookings--escrow-system-apibookings)
+7. [Vehicles & Shuttles (`/api/cars`)](#7-vehicles--shuttles-apicars)
+8. [Hotels & Accommodations (`/api/hotels`)](#8-hotels--accommodations-apihotels)
+9. [Room Inventory (`/api/rooms`)](#9-room-inventory-apirooms)
+10. [Driver Telemetry & Location (`/api/driver`)](#10-driver-telemetry--location-apidriver)
+11. [In-App Messaging & Chat (`/api/chats`)](#11-in-app-messaging--chat-apichats)
+12. [Real-Time WebSocket Events (Socket.io)](#12-real-time-websocket-events-socketio)
+13. [Affiliate System (`/api/affiliates`)](#13-affiliate-system-apiaffiliates)
+14. [Coupons & Promotions (`/api/coupons`)](#14-coupons--promotions-apicoupons)
+15. [Newsletter & Broadcasts (`/api/newsletter`)](#15-newsletter--broadcasts-apinewsletter)
+16. [Next.js App Router Helper Routes](#16-nextjs-app-router-helper-routes)
 
 ---
 
@@ -69,8 +85,8 @@ User roles supported across the platform:
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
-| `POST` | `/api/auth/register` | Public | Register new client or partner (collects KYC, business documents, CAC, driver's license, and dispatches verification email). |
-| `POST` | `/api/auth/login` | Public | Authenticates user credentials with bcrypt; checks email verification and approval status; issues 7-day JWT. Enforces rate-limiting lockout after 5 failed attempts. |
+| `POST` | `/api/auth/register` | Public | Creates one shared identity plus its first app membership. If the email already exists, returns `ACCOUNT_EXISTS` and `LOGIN_AND_ENROLL`. |
+| `POST` | `/api/auth/login` | Public | Authenticates shared credentials. Send `app: client`, `vehicle`, or `property` to resolve that app's role and issue an app-scoped JWT. |
 | `POST` | `/api/auth/google` | Public | Google OAuth token sign-in/up via `google-auth-library`. |
 | `POST` | `/api/auth/verify-email` | Public | Validates 24-hour verification token sent via email and marks account verified. |
 | `POST` | `/api/auth/resend-verification` | Public | Resends account verification email link. |
@@ -89,7 +105,21 @@ User roles supported across the platform:
 
 ---
 
-## 3. User & Bank Account Operations (`/api/user`)
+## 3. App Memberships (`/api/access`)
+
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| `GET` | `/api/access` | Authenticated | Lists all app memberships for the current identity. |
+| `GET` | `/api/access/session/:app` | Authenticated | Validates current access and returns the effective role for an app. |
+| `POST` | `/api/access/enroll` | Authenticated | Adds a vehicle or property application to an existing identity. Professional memberships start pending. |
+| `GET` | `/api/access/applications` | Superadmin | Lists vehicle and property access applications. |
+| `PUT` | `/api/access/:membershipId/status` | Superadmin | Approves, rejects, or suspends one membership without disabling the user's other apps. |
+
+Enrollment requires an authenticated token. Knowing an existing email address is never enough to attach a new role.
+
+---
+
+## 4. User & Bank Account Operations (`/api/user`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -101,7 +131,7 @@ User roles supported across the platform:
 
 ---
 
-## 4. Ride Requests & Real-Time Driver Bidding (`/api/ride-requests`)
+## 5. Ride Requests & Real-Time Driver Bidding (`/api/ride-requests`)
 
 Used for real-time ride hailing where passengers input pickup/dropoff points and nearby drivers bid fares:
 
@@ -117,7 +147,7 @@ Used for real-time ride hailing where passengers input pickup/dropoff points and
 
 ---
 
-## 5. Bookings & Escrow System (`/api/bookings`)
+## 6. Bookings & Escrow System (`/api/bookings`)
 
 Handles both hotel reservations and vehicle / taxi bookings:
 
@@ -147,7 +177,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 6. Vehicles & Shuttles (`/api/cars`)
+## 7. Vehicles & Shuttles (`/api/cars`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -161,7 +191,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 7. Hotels & Accommodations (`/api/hotels`)
+## 8. Hotels & Accommodations (`/api/hotels`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -172,7 +202,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 8. Room Inventory (`/api/rooms`)
+## 9. Room Inventory (`/api/rooms`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -188,7 +218,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 9. Driver Telemetry & Location (`/api/driver`)
+## 10. Driver Telemetry & Location (`/api/driver`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -197,7 +227,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 10. In-App Messaging & Chat (`/api/chats`)
+## 11. In-App Messaging & Chat (`/api/chats`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -207,7 +237,7 @@ Handles both hotel reservations and vehicle / taxi bookings:
 
 ---
 
-## 11. Real-Time WebSocket Events (Socket.io)
+## 12. Real-Time WebSocket Events (Socket.io)
 
 WebSocket server connects at `ws://<domain>` and supports the following room events:
 
@@ -229,7 +259,7 @@ WebSocket server connects at `ws://<domain>` and supports the following room eve
 
 ---
 
-## 12. Affiliate System (`/api/affiliates`)
+## 13. Affiliate System (`/api/affiliates`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -244,7 +274,7 @@ WebSocket server connects at `ws://<domain>` and supports the following room eve
 
 ---
 
-## 13. Coupons & Promotions (`/api/coupons`)
+## 14. Coupons & Promotions (`/api/coupons`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -254,7 +284,7 @@ WebSocket server connects at `ws://<domain>` and supports the following room eve
 
 ---
 
-## 14. Newsletter & Broadcasts (`/api/newsletter`)
+## 15. Newsletter & Broadcasts (`/api/newsletter`)
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
@@ -269,7 +299,7 @@ WebSocket server connects at `ws://<domain>` and supports the following room eve
 
 ---
 
-## 15. Next.js App Router Helper Routes
+## 16. Next.js App Router Helper Routes
 
 Located in Next.js web frontend (`app/api` and `airgo-web/app/api`):
 
