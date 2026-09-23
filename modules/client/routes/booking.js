@@ -285,7 +285,8 @@ const autoCancelPendingBookings = async () => {
         const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
         const expiredBookings = await Booking.find({
             status: 'Pending Escrow',
-            createdAt: { $lt: twentyMinutesAgo }
+            createdAt: { $lt: twentyMinutesAgo },
+            $or: [{ rideRequestId: { $exists: false } }, { rideRequestId: null }]
         });
 
         if (expiredBookings.length > 0) {
@@ -344,11 +345,15 @@ const autoCompleteActiveTrips = async () => {
             for (let booking of expiredTrips) {
                 try {
                     console.log(`🔄 Auto-completing expired trip ${booking._id}`);
-                    try {
-                        await initiatePaystackPayout(booking);
-                        booking.status = 'Completed & Disbursed';
-                    } catch (payoutErr) {
-                        console.error(`Paystack payout failed for auto-completed booking ${booking._id}:`, payoutErr.message);
+                    if (booking.paymentReference) {
+                        try {
+                            await initiatePaystackPayout(booking);
+                            booking.status = 'Completed & Disbursed';
+                        } catch (payoutErr) {
+                            console.error(`Paystack payout failed for auto-completed booking ${booking._id}:`, payoutErr.message);
+                            booking.status = 'Completed';
+                        }
+                    } else {
                         booking.status = 'Completed';
                     }
                     await booking.save();
@@ -371,7 +376,8 @@ const autoCancelUnpaidBids = async () => {
         const expiredBookings = await Booking.find({
             status: { $in: ['Accepted', 'Pending Escrow'] },
             updatedAt: { $lt: twentyMinutesAgo },
-            itemType: 'car'
+            itemType: 'car',
+            $or: [{ rideRequestId: { $exists: false } }, { rideRequestId: null }]
         });
 
         if (expiredBookings.length > 0) {
@@ -770,13 +776,37 @@ const verifyPaystackPayment = async (reference, expectedAmountString, expectedBo
 const confirmBookingPayment = async (bookingId, reference) => {
     const booking = await Booking.findById(bookingId);
     if (!booking) return null;
-    if (!['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured'].includes(booking.status)) return null;
+    const postTripPayment = booking.itemType === 'car' && ['Completed', 'Trip Ended'].includes(booking.status);
+    if (!postTripPayment && !['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured'].includes(booking.status)) return null;
 
     const oldStatus = booking.status;
-    booking.status = 'Paid - Escrow Secured';
+    booking.status = postTripPayment ? 'Completed & Awaiting Disbursement' : 'Paid - Escrow Secured';
     if (reference) {
         booking.paymentReference = reference;
     }
+
+    if (postTripPayment) {
+        await TripPayment.findOneAndUpdate(
+            { idempotencyKey: `payment_${booking._id}` },
+            {
+                $setOnInsert: {
+                    tripId: booking._id,
+                    clientId: booking.userId,
+                    driverId: booking.driverId || booking.partnerId,
+                    amountCollected: Number(String(booking.totalPrice).replace(/[^0-9.-]/g, '')) || 0,
+                    platformCommission: booking.commissionAmount || 0,
+                    driverPayoutAmount: booking.netPayout || 0,
+                    paymentStatus: 'held',
+                    payoutStatus: 'pending',
+                    paystackTransactionReference: reference,
+                    tripEndedAt: booking.updatedAt || new Date(),
+                    idempotencyKey: `payment_${booking._id}`
+                }
+            },
+            { upsert: true, new: true }
+        );
+    }
+
     await booking.save();
 
     // Trigger confirmation workflows if transitioning to Paid status
@@ -824,7 +854,9 @@ const confirmBookingPayment = async (bookingId, reference) => {
                 await sendPushNotification(
                     booking.userId,
                     '💳 Payment Confirmed!',
-                    `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
+                    postTripPayment
+                        ? `₦${priceNum.toLocaleString()} payment received for your completed ride.`
+                        : `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
                     { bookingId: booking._id.toString(), type: 'payment_confirmed', click_action: '/dashboard' }
                 );
                 // Notify driver — funds in escrow
@@ -1769,7 +1801,7 @@ router.put('/:id/arrived', async (req, res) => {
         const isDriver = String(booking.driverId) === String(authUser._id) || String(booking.partnerId) === String(authUser._id);
         const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
         if (!isDriver && !isAdmin) return res.status(403).json({ message: 'Only the assigned driver can mark arrival.' });
-        if (!['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'].includes(booking.status)) {
+        if (!['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'].includes(booking.status)) {
             return res.status(409).json({ message: `Arrival cannot be recorded while the booking is '${booking.status}'.` });
         }
 
@@ -1805,8 +1837,8 @@ router.put('/:id/start-trip', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Only the assigned partner/driver or client can start this trip." });
         }
 
-        // Can only start trip if paid, confirmed, or approved for disbursement (escrow secured)
-        const allowedStatuses = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'];
+        // Ride payment is collected after completion, so an accepted ride can start unpaid.
+        const allowedStatuses = ['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Confirmed'];
         if (!allowedStatuses.includes(booking.status)) {
             return res.status(400).json({ message: `Cannot start trip. Booking is currently '${booking.status}'.` });
         }
@@ -1816,6 +1848,9 @@ router.put('/:id/start-trip', async (req, res) => {
         booking.tripStartedAt = new Date();
         await booking.save();
         broadcastBookingUpdate(req, booking);
+
+        // Respond before email and audit side effects so the driver UI never waits on external services.
+        res.status(200).json({ message: "Trip started successfully!", booking });
 
         // Send Email Notifications
         const clientEmail = booking.clientEmail || 'client@airgo.ng';
@@ -1909,10 +1944,9 @@ router.put('/:id/start-trip', async (req, res) => {
             console.error("Failed to write audit log for trip start:", err.message);
         }
 
-        res.status(200).json({ message: "Trip started successfully!", booking });
     } catch (error) {
         console.error("Error starting trip:", error);
-        res.status(500).json({ message: "Server error starting trip" });
+        if (!res.headersSent) res.status(500).json({ message: "Server error starting trip" });
     }
 });
 
@@ -2359,7 +2393,7 @@ router.put('/:id/select-driver', async (req, res) => {
             // after fetchMyBookings re-reads from the DB.
             booking.isOffer = true;
             booking.offerStatus = 'Accepted';
-            booking.status = 'Pending Escrow';
+            booking.status = 'Accepted';
             booking.totalPrice = selectedOffer.fare.toLocaleString();
         }
 
@@ -2445,7 +2479,7 @@ router.put('/:id', async (req, res) => {
                             booking.netPayout = netPayout;
                         }
                     }
-                    booking.status = 'Pending Escrow';
+                    booking.status = 'Accepted';
                 } else if (offerStatus === 'Rejected') {
                     booking.status = 'Cancelled';
                     await releaseInventory(booking);
@@ -2490,14 +2524,14 @@ router.put('/:id', async (req, res) => {
                             booking.netPayout = netPayout;
                         }
                     }
-                    booking.status = 'Pending Escrow';
+                    booking.status = 'Accepted';
                     
                     if (booking.driverId) {
                         const { sendPushNotification } = require('../../../utils/firebase');
                         sendPushNotification(
                             booking.driverId,
                             '🤝 Passenger Accepted!',
-                            `The passenger accepted your final bid for ${booking.itemName || 'their ride'}. Awaiting escrow payment.`,
+                            `The passenger accepted your final bid for ${booking.itemName || 'their ride'}. You can proceed to pickup.`,
                             { bookingId: booking._id.toString(), type: 'client_accepted', click_action: '/driver' }
                         ).catch(console.error);
                     }

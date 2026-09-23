@@ -33,6 +33,10 @@ const rideRequestSchema = new mongoose.Schema({
             type: [Number] // [longitude, latitude]
         }
     },
+    dropoffCoords: {
+        type: { type: String, enum: ['Point'], default: 'Point' },
+        coordinates: { type: [Number] } // [longitude, latitude]
+    },
     city: { type: String, default: '' },
     createdAt: { type: Date, default: Date.now }
 });

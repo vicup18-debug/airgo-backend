@@ -75,7 +75,7 @@ Vehicle and property memberships can be `pending`, `approved`, `rejected`, or `s
 - **Description**: Paystack Webhook listener. Uses raw request body HMAC-SHA512 verification against `process.env.PAYSTACK_SECRET_KEY`.
 - **Auth**: Public (Signature checked via `x-paystack-signature` header)
 - **Events Handled**:
-  - `charge.success`: Automatically marks corresponding booking as `Paid - Escrow Secured` and triggers customer/partner notification emails.
+  - `charge.success`: For completed rides, records the fare in the payout ledger and moves the booking to `Completed & Awaiting Disbursement`. Other booking types continue to move to `Paid - Escrow Secured`.
   - `transfer.success`: Updates `TripPayment` status to `success` / `released`, and sets booking to `Completed & Disbursed`.
   - `transfer.failed` / `transfer.reversed`: Flags `TripPayment` payout as failed for administrative investigation.
 
@@ -133,15 +133,17 @@ Enrollment requires an authenticated token. Knowing an existing email address is
 
 ## 5. Ride Requests & Real-Time Driver Bidding (`/api/ride-requests`)
 
+The vehicle app routes the driver to `pickupCoords` before the trip starts, then routes from the driver’s current location to `dropoffCoords` after start. Both points are copied from a ride request into its booking. Legacy bookings without `dropoffCoords` cannot show post-start directions; create a new request with destination coordinates. The ride simulation script accepts `--to-lat` and `--to-lon` for this purpose.
+
 Used for real-time ride hailing where passengers input pickup/dropoff points and nearby drivers bid fares:
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
-| `POST` | `/api/ride-requests` | Client / Auth | Initiates a ride request. Calculates **Haversine 5.0km distance** from pickup coordinates, alerts nearby active drivers via WebSocket room and background FCM push notifications. |
+| `POST` | `/api/ride-requests` | Client / Auth | Initiates a ride request. Send `pickupCoords` and `dropoffCoords` as GeoJSON Points (`coordinates: [longitude, latitude]`) for driver navigation. Calculates **Haversine 5.0km distance** from pickup coordinates, alerts nearby active drivers via WebSocket room and background FCM push notifications. |
 | `GET` | `/api/ride-requests/available` | Driver / Admin | Retrieves pending ride requests within a strict **5km radius** of the driver's current GPS location. |
 | `GET` | `/api/ride-requests/user/:userId` | Client / Admin | Retrieves all active pending ride requests created by the passenger. |
 | `POST` | `/api/ride-requests/:id/driver-offers` | Driver / Admin | Driver submits a fare bid and vehicle details on a pending ride request. Wakes client device with push notification and updates WebSocket room. |
-| `POST` | `/api/ride-requests/:id/accept` | Driver / Admin | Driver directly accepts client's requested price. Converts the `RideRequest` into an active `Booking` in `Pending Escrow` status. |
+| `POST` | `/api/ride-requests/:id/accept` | Driver / Admin | Driver directly accepts the client's requested price. Creates an active `Accepted` booking; the driver can proceed immediately and payment is due after completion. |
 | `PUT` | `/api/ride-requests/:id/select-driver` | Client / Admin | Passenger accepts a driver's bid or submits a counter-fare. Converts request into an active `Booking` and dispatches notifications. |
 | `PUT` | `/api/ride-requests/:id/cancel` | Client / Admin | Passenger cancels the pending ride request, releases slots, and broadcasts `booking_claimed` to remove it from drivers' dashboards. |
 
@@ -162,7 +164,8 @@ Handles both hotel reservations and vehicle / taxi bookings:
 | `GET` | `/api/bookings/:id` | Authenticated | Retrieves complete details for a single booking. |
 | `POST` | `/api/bookings/:id/claim` | Driver / Admin | Driver claims an unassigned vehicle booking. |
 | `PUT` | `/api/bookings/:id/status` | Authenticated | Updates booking status. When moving to `Paid`, verifies Paystack transaction reference; when moving to `Paid Out`, triggers bank disbursement. |
-| `PUT` | `/api/bookings/:id/start-trip` | Driver / Client / Admin | Marks trip status as `Trip Started`, records timestamp, and dispatches trip start notifications. |
+| `PUT` | `/api/bookings/:id/arrived` | Driver / Admin | Records driver arrival for an accepted ride without requiring payment. |
+| `PUT` | `/api/bookings/:id/start-trip` | Driver / Client / Admin | Starts an accepted ride without requiring payment, records the timestamp, and dispatches trip-start notifications. |
 | `PUT` | `/api/bookings/:id/confirm-start-trip` | Client / Admin | Passenger confirms the vehicle departure. |
 | `PUT` | `/api/bookings/:id/end-trip` | Driver / Client / Admin | Signals trip destination reached (`Completed` / `Trip Ended`). |
 | `PUT` | `/api/bookings/:id/confirm-end-trip` | Driver / Admin | Driver confirms trip conclusion. |
@@ -174,6 +177,8 @@ Handles both hotel reservations and vehicle / taxi bookings:
 | `DELETE` | `/api/bookings/:id` | Authenticated | Cancels a booking, releases date/vehicle slots back to inventory, and alerts all parties. (Locked against paid reservations). |
 | `POST` | `/api/bookings/:id/resend-email` | Authenticated | Re-sends booking receipts or pending escrow payment links. |
 | `GET` | `/api/bookings/trip-payments/all` | Superadmin | Displays complete ledger of trip payments, escrow holds, and disbursement states. |
+| `POST` | `/api/payments/initialize` | Client / Auth | Initializes Paystack checkout. Ride-hailing bookings are payable only after reaching `Completed` or `Trip Ended`; hotel/property bookings retain their prepayment flow. |
+| `GET` | `/api/payments/:reference/status` | Client / Auth | Verifies payment and creates the pending driver payout ledger entry for a completed ride. |
 
 ---
 
@@ -219,6 +224,8 @@ Handles both hotel reservations and vehicle / taxi bookings:
 ---
 
 ## 10. Driver Telemetry & Location (`/api/driver`)
+
+`GET /api/driver/me` and `GET /api/driver/dashboard` return `registeredVehicle` (the make, colour, and plate supplied at driver enrollment) separately from `vehicle` (a car record actually assigned to that driver). An approved driver can have a registered vehicle but no assigned fleet car; a missing assignment does not erase their registration.
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|

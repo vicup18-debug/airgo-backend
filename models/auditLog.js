@@ -8,7 +8,7 @@ const auditLogSchema = new mongoose.Schema({
     action: { 
         type: String, 
         required: true,
-        enum: ['CREATE_BOOKING', 'UPDATE_BOOKING_STATUS', 'EDIT_BOOKING_DETAILS', 'ARCHIVE_BOOKING']
+        enum: ['CREATE_BOOKING', 'UPDATE_BOOKING_STATUS', 'EDIT_BOOKING_DETAILS', 'ARCHIVE_BOOKING', 'DISPATCH_DRIVERS_NOTIFIED', 'START_TRIP', 'CONFIRM_START_TRIP', 'END_TRIP', 'CONFIRM_END_TRIP', 'CLIENT_RELEASE_FUNDS']
     },
     bookingId: { type: String, required: true },
     details: { type: mongoose.Schema.Types.Mixed },

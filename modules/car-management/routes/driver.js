@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const User = require('../../../models/user');
 const Car = require('../../../models/cars');
+const DriverProfile = require('../../../models/driverProfile');
 const Booking = require('../../../models/booking');
 const TripPayment = require('../../../models/tripPayment');
 const Message = require('../../../models/message');
@@ -16,6 +17,12 @@ const ACTIVE_STATUSES = [
 ];
 
 router.use(authMiddleware, requireAppAccess('vehicle', ['driver', 'dispatcher']));
+
+function registeredVehicle(profile) {
+    const vehicle = profile?.vehicle;
+    if (!vehicle || ![vehicle.make, vehicle.colour, vehicle.plate].some(value => String(value || '').trim())) return null;
+    return { make: vehicle.make || '', colour: vehicle.colour || '', plate: vehicle.plate || '' };
+}
 
 function driverJson(driver) {
     const value = typeof driver.toObject === 'function' ? driver.toObject() : { ...driver };
@@ -43,10 +50,12 @@ async function earningsFor(driverId, start = null) {
 
 router.get('/me', async (req, res) => {
     try {
-        const [vehicle, rating] = await Promise.all([
-            Car.findOne({ driverId: String(req.user._id) }).lean(), ratingSummary(req.user._id)
+        const [vehicle, profile, rating] = await Promise.all([
+            Car.findOne({ driverId: String(req.user._id) }).lean(),
+            DriverProfile.findOne({ userId: req.user._id }).select('vehicle').lean(),
+            ratingSummary(req.user._id)
         ]);
-        res.json({ driver: driverJson(req.user), vehicle, rating });
+        res.json({ driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the driver profile.', error: error.message });
     }
@@ -67,8 +76,9 @@ router.get('/dashboard', async (req, res) => {
         const now = new Date();
         const today = periodStart('today', now);
         const driverId = String(req.user._id);
-        const [vehicle, rating, tripsToday, activeTrip, earningsToday, earningsAll] = await Promise.all([
+        const [vehicle, profile, rating, tripsToday, activeTrip, earningsToday, earningsAll] = await Promise.all([
             Car.findOne({ driverId }).lean(),
+            DriverProfile.findOne({ userId: req.user._id }).select('vehicle').lean(),
             ratingSummary(req.user._id),
             Booking.countDocuments({ driverId, itemType: 'car', status: { $in: COMPLETED_STATUSES }, updatedAt: { $gte: today } }),
             Booking.findOne({ driverId, itemType: 'car', status: { $in: ACTIVE_STATUSES } }).sort({ updatedAt: -1 }).lean(),
@@ -76,7 +86,7 @@ router.get('/dashboard', async (req, res) => {
             earningsFor(req.user._id)
         ]);
         res.json({
-            driver: driverJson(req.user), vehicle, rating,
+            driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating,
             availability: {
                 isOnline: req.user.isOnline === true,
                 onlineSince: req.user.onlineSince || null,

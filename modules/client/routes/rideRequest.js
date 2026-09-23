@@ -73,7 +73,7 @@ router.post('/', async (req, res) => {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
             distance, offeredPrice = '0', travelScope, city,
-            pickupCoords
+            pickupCoords, dropoffCoords
         } = req.body;
 
         if (!fromAddress || !toAddress || !checkIn) {
@@ -98,6 +98,18 @@ router.post('/', async (req, res) => {
             }
         }
 
+        let parsedDropoffCoords;
+        if (dropoffCoords !== undefined) {
+            const lon = Number(dropoffCoords?.coordinates?.[0]);
+            const lat = Number(dropoffCoords?.coordinates?.[1]);
+            if (!Array.isArray(dropoffCoords?.coordinates) || dropoffCoords.coordinates.length !== 2 ||
+                !Number.isFinite(lon) || !Number.isFinite(lat) ||
+                lon < -180 || lon > 180 || lat < -90 || lat > 90) {
+                return res.status(400).json({ message: 'dropoffCoords must contain [longitude, latitude] within valid ranges.' });
+            }
+            parsedDropoffCoords = { type: 'Point', coordinates: [lon, lat] };
+        }
+
         const newRideRequest = new RideRequest({
             userId: userId || authUser._id.toString(),
             clientName: clientName || authUser.name,
@@ -112,7 +124,8 @@ router.post('/', async (req, res) => {
             travelScope: travelScope || 'Intra-City',
             city: city || '',
             status: 'pending',
-            pickupCoords: parsedPickupCoords
+            pickupCoords: parsedPickupCoords,
+            dropoffCoords: parsedDropoffCoords
         });
 
         const savedRequest = await newRideRequest.save();
@@ -481,6 +494,7 @@ router.post('/:id/accept', async (req, res) => {
         const newBooking = new Booking({
             userId: rideRequest.userId,
             itemId: 'taxi_ride', // placeholder ID
+            rideRequestId: rideRequest._id.toString(),
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
@@ -493,11 +507,13 @@ router.post('/:id/accept', async (req, res) => {
             totalPrice: grossPrice.toLocaleString(),
             commissionAmount,
             netPayout,
-            status: 'Pending Escrow',
+            status: 'Accepted',
             clientName: rideRequest.clientName,
             clientEmail: rideRequest.clientEmail,
             clientPhone: rideRequest.clientPhone,
             deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            pickupCoords: rideRequest.pickupCoords,
+            dropoffCoords: rideRequest.dropoffCoords,
             vehicleNumber,
             rentalType: 'Chauffeur Driven',
             fuelPlan: 'Self Fueling',
@@ -516,10 +532,10 @@ router.post('/:id/accept', async (req, res) => {
         // 3. Broadcast WebSocket events
         const io = req.app.get('io');
         if (io) {
-            // Broadcast Pending Escrow to client — driver accepted at offered price
+            // Broadcast the accepted ride immediately; payment is collected after completion.
             io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
                 _id: rideRequest._id.toString(),
-                status: 'Pending Escrow',
+                status: 'Accepted',
                 offerStatus: 'Accepted',
                 booking: savedBooking
             });
@@ -535,7 +551,7 @@ router.post('/:id/accept', async (req, res) => {
                 await sendPushNotification(
                     rideRequest.userId,
                     '✅ Driver Accepted Your Ride!',
-                    `Your driver is on the way. Tap to complete escrow payment of ₦${rawPrice.toLocaleString()}.`,
+                    `Your driver is on the way. Your ₦${rawPrice.toLocaleString()} fare is due after the trip.`,
                     { bookingId: savedBooking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
                 );
             } catch (e) { console.error('FCM accept push error:', e.message); }
@@ -648,11 +664,13 @@ router.put('/:id/select-driver', async (req, res) => {
             totalPrice: grossPrice.toLocaleString(),
             commissionAmount,
             netPayout,
-            status: 'Pending Escrow',
+            status: counterFare ? 'Pending Escrow' : 'Accepted',
             clientName: rideRequest.clientName,
             clientEmail: rideRequest.clientEmail,
             clientPhone: rideRequest.clientPhone,
             deliveryAddress: `From: ${rideRequest.fromAddress} | To: ${rideRequest.toAddress} | Distance: ${rideRequest.distance} km`,
+            pickupCoords: rideRequest.pickupCoords,
+            dropoffCoords: rideRequest.dropoffCoords,
             vehicleNumber: selectedOffer ? (selectedOffer.vehicleDetails || 'ABJ-888-GW') : 'ABJ-888-GW',
             rentalType: 'Chauffeur Driven',
             fuelPlan: 'Self Fueling',
@@ -673,20 +691,18 @@ router.put('/:id/select-driver', async (req, res) => {
         // FIX: The emitted status must always reflect the REAL DB state so the
         // UI renders the correct screens.
         //
-        // • Direct select (no counter)  → status='Pending Escrow', offerStatus='Accepted'
-        //   Client sees the Paystack payment button immediately.
+        // • Direct select (no counter)  → status='Accepted', offerStatus='Accepted'
+        //   The driver can proceed immediately; payment is due after completion.
         //
         // • Counter-offer path          → status='Pending Escrow', offerStatus='Pending Partner'
-        //   Client is redirected to the dashboard where they await the driver's
-        //   Accept/Reject/Counter response. The Paystack button stays hidden
-        //   until offerStatus reaches 'Accepted'.
+        //   Both parties must agree on the fare before dispatch begins.
         // ─────────────────────────────────────────────────────────────────────
         const io = req.app.get('io');
         const broadcastOfferStatus = counterFare ? 'Pending Partner' : 'Accepted';
         if (io) {
             io.to(`booking_${rideRequest._id}`).emit('booking_updated', {
                 _id: rideRequest._id.toString(),
-                status: 'Pending Escrow',
+                status: counterFare ? 'Pending Escrow' : 'Accepted',
                 offerStatus: broadcastOfferStatus,
                 booking: savedBooking
             });
@@ -718,7 +734,7 @@ router.put('/:id/select-driver', async (req, res) => {
                     await sendPushNotification(
                         driverId,
                         '🎉 Passenger Selected You!',
-                        `Your fare of ₦${rawPrice.toLocaleString()} was accepted. Awaiting escrow payment.`,
+                        `Your fare of ₦${rawPrice.toLocaleString()} was accepted. Proceed to pickup; payment is due after the trip.`,
                         { bookingId: savedBooking._id.toString(), type: 'driver_selected', click_action: '/driver' }
                     );
                 }
@@ -763,7 +779,7 @@ router.put('/:id/cancel', async (req, res) => {
                 { rideRequestId: rideRequest._id.toString() },
                 { userId: rideRequest.userId, checkIn: rideRequest.checkIn }
             ],
-            status: 'Pending Escrow'
+            status: { $in: ['Pending Escrow', 'Accepted'] }
         });
 
         const io = req.app.get('io');

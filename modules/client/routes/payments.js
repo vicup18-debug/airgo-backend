@@ -16,8 +16,15 @@ router.post('/initialize', async (req, res) => {
         if (!booking) return res.status(404).json({ message: 'Booking not found.' });
         const access = await bookingAccess(req, booking);
         if (!access) return res.status(403).json({ message: 'Forbidden.' });
-        if (!['Pending Escrow', 'Accepted'].includes(booking.status)) {
-            return res.status(409).json({ message: 'This booking is not awaiting payment.' });
+        const isRideHailingBooking = booking.itemType === 'car' && Boolean(booking.rideRequestId);
+        const payableStatuses = isRideHailingBooking
+            ? ['Completed', 'Trip Ended']
+            : ['Pending Escrow', 'Accepted'];
+        if (!payableStatuses.includes(booking.status)) {
+            const message = isRideHailingBooking
+                ? 'Ride payment is available after the trip is completed.'
+                : 'This booking is not awaiting payment.';
+            return res.status(409).json({ message });
         }
         if (booking.paymentReference) {
             return res.status(409).json({ message: 'Payment is already initialized for this booking.', reference: booking.paymentReference });
@@ -32,7 +39,7 @@ router.post('/initialize', async (req, res) => {
         if (!email) return res.status(400).json({ message: 'Booking does not have a payer email.' });
         const reference = `AGO-${booking._id}-${crypto.randomBytes(5).toString('hex')}`;
         const claimed = await Booking.findOneAndUpdate({ _id: booking._id,
-            paymentReference: { $exists: false }, status: { $in: ['Pending Escrow', 'Accepted'] } },
+            paymentReference: { $exists: false }, status: { $in: payableStatuses } },
             { $set: { paymentReference: reference } }, { new: true });
         if (!claimed) return res.status(409).json({ message: 'Payment is already being initialized.' });
         const payload = { email, amount: String(amount),
@@ -57,7 +64,7 @@ router.get('/:reference/status', async (req, res) => {
         const booking = await Booking.findOne({ paymentReference: req.params.reference });
         if (!booking) return res.status(404).json({ message: 'Payment reference not found.' });
         if (!await bookingAccess(req, booking)) return res.status(403).json({ message: 'Forbidden.' });
-        if (['Paid', 'Paid - Escrow Secured'].includes(booking.status)) {
+        if (['Paid', 'Paid - Escrow Secured', 'Completed & Awaiting Disbursement', 'Completed & Disbursed', 'Paid Out'].includes(booking.status)) {
             return res.json({ bookingId: String(booking._id), reference: req.params.reference, status: 'success', bookingStatus: booking.status });
         }
         const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();

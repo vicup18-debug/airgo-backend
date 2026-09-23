@@ -33,8 +33,12 @@ Optional driver authentication:
 
 Options:
   --api-url URL          Default: http://localhost:5000/api
-  --lat NUMBER           Default: 9.0765 (simulated Abuja coordinate)
-  --lon NUMBER           Default: 7.3986
+  --lat NUMBER           Pickup latitude; pair with --lon
+  --lon NUMBER           Pickup longitude; pair with --lat
+                         Default: driver's stored GPS, then 9.0765, 7.3986
+  --to-lat NUMBER        Drop-off latitude; pair with --to-lon
+  --to-lon NUMBER        Drop-off longitude; pair with --to-lat
+                         Required for post-pickup navigation
   --from TEXT            Default: Airgo Test Pickup, Abuja
   --to TEXT              Default: Airgo Test Drop-off, Abuja
   --fare NUMBER          Default: 3500
@@ -91,12 +95,22 @@ async function main() {
     }
 
     const base = apiBase(args['api-url'] || process.env.AIRGO_API_URL);
-    const latitude = Number(args.lat ?? 9.0765);
-    const longitude = Number(args.lon ?? 7.3986);
+    const hasLatitude = args.lat !== undefined;
+    const hasLongitude = args.lon !== undefined;
+    if (hasLatitude !== hasLongitude) throw new Error('Provide both --lat and --lon, or omit both.');
+    const hasDropoffLatitude = args['to-lat'] !== undefined;
+    const hasDropoffLongitude = args['to-lon'] !== undefined;
+    if (hasDropoffLatitude !== hasDropoffLongitude) throw new Error('Provide both --to-lat and --to-lon, or omit both.');
+    const dropoffLatitude = hasDropoffLatitude ? Number(args['to-lat']) : null;
+    const dropoffLongitude = hasDropoffLongitude ? Number(args['to-lon']) : null;
+    let latitude = hasLatitude ? Number(args.lat) : null;
+    let longitude = hasLongitude ? Number(args.lon) : null;
     const fare = Number(args.fare ?? 3500);
     const distance = Number(args.distance ?? 4.2);
-    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) throw new Error('--lat must be between -90 and 90.');
-    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new Error('--lon must be between -180 and 180.');
+    if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) throw new Error('--lat must be between -90 and 90.');
+    if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) throw new Error('--lon must be between -180 and 180.');
+    if (dropoffLatitude !== null && (!Number.isFinite(dropoffLatitude) || dropoffLatitude < -90 || dropoffLatitude > 90)) throw new Error('--to-lat must be between -90 and 90.');
+    if (dropoffLongitude !== null && (!Number.isFinite(dropoffLongitude) || dropoffLongitude < -180 || dropoffLongitude > 180)) throw new Error('--to-lon must be between -180 and 180.');
     if (!Number.isFinite(fare) || fare <= 0) throw new Error('--fare must be greater than zero.');
     if (!Number.isFinite(distance) || distance < 0) throw new Error('--distance cannot be negative.');
 
@@ -120,6 +134,16 @@ async function main() {
     }
     if (driverEmail && driverPassword) {
         const driverSession = await login(base, driverEmail, driverPassword, 'vehicle');
+        if (latitude === null || longitude === null) {
+            const profile = await request(base, 'driver/me', { token: driverSession.token });
+            const stored = profile?.driver?.currentLocation?.coordinates;
+            if (Array.isArray(stored) && stored.length === 2 && stored.every(Number.isFinite)) {
+                [longitude, latitude] = stored;
+                console.log(`Using driver's stored GPS coordinate: ${latitude}, ${longitude}`);
+            }
+        }
+        latitude ??= 9.0765;
+        longitude ??= 7.3986;
         await request(base, 'driver/availability', {
             method: 'PUT',
             token: driverSession.token,
@@ -127,6 +151,9 @@ async function main() {
         });
         console.log(`Driver online at simulated coordinate: ${latitude}, ${longitude}`);
     }
+
+    latitude ??= 9.0765;
+    longitude ??= 7.3986;
 
     const now = new Date();
     const later = new Date(now.getTime() + 60 * 60 * 1000);
@@ -142,7 +169,8 @@ async function main() {
             offeredPrice: String(Math.round(fare)),
             travelScope: 'Intra-City',
             city: args.city || 'Abuja',
-            pickupCoords: { type: 'Point', coordinates: [longitude, latitude] }
+            pickupCoords: { type: 'Point', coordinates: [longitude, latitude] },
+            ...(dropoffLatitude !== null ? { dropoffCoords: { type: 'Point', coordinates: [dropoffLongitude, dropoffLatitude] } } : {})
         }
     });
 
@@ -150,6 +178,7 @@ async function main() {
     console.log(`ID: ${ride.rideRequestId}`);
     console.log(`Pickup: ${ride.rideRequest.fromAddress}`);
     console.log(`Drop-off: ${ride.rideRequest.toAddress}`);
+    if (dropoffLatitude === null) console.warn('No drop-off coordinates supplied. The driver map cannot show directions after trip start. Use --to-lat and --to-lon.');
     console.log(`Offer: NGN ${Number(ride.rideRequest.offeredPrice || fare).toLocaleString()}`);
     console.log('\nOpen or refresh the vehicle app Home screen. The request should appear if the driver is online within 5 km.');
 }

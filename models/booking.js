@@ -32,6 +32,15 @@ const bookingSchema = new mongoose.Schema({
     clientEmail: { type: String },
     clientPhone: { type: String },
     deliveryAddress: { type: String },
+    pickupCoords: {
+        type: { type: String, enum: ['Point'], default: 'Point' },
+        coordinates: { type: [Number] }
+    },
+
+    dropoffCoords: {
+        type: { type: String, enum: ['Point'], default: 'Point' },
+        coordinates: { type: [Number] } // [longitude, latitude]
+    },
 
     // 🟢 AIRGO ESCROW & PAYMENT SYSTEM
     paymentReference: { type: String, required: false },
