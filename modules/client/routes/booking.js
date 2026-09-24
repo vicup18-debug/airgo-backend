@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
 const { stayPrice } = require('../../../utils/stayPricing');
+const { bookingAccess } = require('../../../utils/bookingAccess');
 
 let ioInstance = null;
 
@@ -263,14 +264,14 @@ const releaseInventory = async (booking) => {
                     const endStr = booking.checkOut.split('T')[0];
                     let d = new Date(startStr + 'T00:00:00.000Z');
                     const endD = new Date(endStr + 'T00:00:00.000Z');
-                    while (d < endD) {
+                    do {
                         const day = d.toISOString().split('T')[0];
                         const dayIndex = selectedCar.bookedDates.findIndex(b => b.date === day);
                         if (dayIndex > -1) {
                             selectedCar.bookedDates[dayIndex].count = Math.max(0, selectedCar.bookedDates[dayIndex].count - 1);
                         }
                         d.setUTCDate(d.getUTCDate() + 1);
-                    }
+                    } while (d < endD);
                     await selectedCar.save();
                 }
             }
@@ -1178,10 +1179,21 @@ router.post('/', async (req, res) => {
             userId, itemId, itemName, itemType, partnerId,
             checkIn, checkOut, guests, totalPrice, status, rooms, adults, children,
             clientName, clientEmail, clientPhone, deliveryAddress,
+            pickupAddress, destinationAddress, stops, durationUnit, durationValue,
             referredBy, rentalType, fuelPlan, travelScope,
             isOffer, offerStatus, offeredPrice, counterPrice,
             couponCode, city, phoneVerificationToken
         } = req.body;
+
+        if (itemType === 'car' && !authUser) {
+            return res.status(401).json({ message: 'Sign in to book a car.' });
+        }
+        if (authUser && !['admin', 'superadmin'].includes(authUser.role)) {
+            userId = authUser._id.toString();
+            clientName = authUser.name;
+            clientEmail = authUser.email;
+            clientPhone = authUser.phoneNumber || clientPhone;
+        }
 
         const roomsRequested = itemType === 'hotel' ? Number(rooms || 1) : 1;
         if (!Number.isInteger(roomsRequested) || roomsRequested < 1 || roomsRequested > 10) {
@@ -1311,6 +1323,9 @@ router.post('/', async (req, res) => {
 
         let computedPrice = 0;
         let vehicleNumber = '';
+        let assignedDriverId = '';
+        let assignedDriverName = '';
+        let assignedDriverPhone = '';
         const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
         const activeDays = days > 0 ? days : 1;
 
@@ -1402,10 +1417,13 @@ router.post('/', async (req, res) => {
             }
         } else if (itemType === 'car') {
             if (itemId !== 'airgo_direct') {
-                const selectedCar = await Car.findById(itemId);
+                const selectedCar = await Car.findOne({ _id: itemId, available: true, isApproved: true });
                 if (!selectedCar) return res.status(404).json({ message: "Car invalid." });
 
                 vehicleNumber = selectedCar.vehicleNumber || '';
+                assignedDriverId = selectedCar.driverId || '';
+                assignedDriverName = selectedCar.driverName || '';
+                assignedDriverPhone = selectedCar.driverPhone || '';
 
                 const rawPrice = typeof selectedCar.price === 'string'
                     ? parseInt(selectedCar.price.replace(/\D/g, ''))
@@ -1419,7 +1437,11 @@ router.post('/', async (req, res) => {
                 let dailyExtra = 0;
                 if (selectedTravelScope === 'Inter-State') dailyExtra += 35000;
                 
-                computedPrice = (discountedRate + dailyExtra) * activeDays;
+                const safeDurationValue = Math.max(1, Number(durationValue) || activeDays);
+                const safeDurationUnit = durationUnit === 'hour' ? 'hour' : 'day';
+                computedPrice = safeDurationUnit === 'hour'
+                    ? Math.round(((discountedRate + dailyExtra) / 10) * safeDurationValue)
+                    : (discountedRate + dailyExtra) * safeDurationValue;
 
                 const startStr = checkIn.split('T')[0];
                 const endStr = checkOut.split('T')[0];
@@ -1427,10 +1449,10 @@ router.post('/', async (req, res) => {
                 const endD = new Date(endStr + 'T00:00:00.000Z');
                 let requestedDates = [];
 
-                while (d < endD) {
+                do {
                     requestedDates.push(d.toISOString().split('T')[0]);
                     d.setUTCDate(d.getUTCDate() + 1);
-                }
+                } while (d < endD);
 
                 // ATOMIC CHECK: Verify car allocation state day-by-day
                 for (let day of requestedDates) {
@@ -1512,7 +1534,15 @@ router.post('/', async (req, res) => {
             netPayout,
             status: authUser && ['admin', 'superadmin'].includes(authUser.role) ? (status || 'Pending Escrow') : 'Pending Escrow',
             clientName, clientEmail, clientPhone, deliveryAddress,
+            pickupAddress: pickupAddress || deliveryAddress,
+            destinationAddress,
+            stops: Array.isArray(stops) ? stops.filter(Boolean).slice(0, 5) : [],
+            durationUnit: durationUnit === 'hour' ? 'hour' : 'day',
+            durationValue: Math.max(1, Number(durationValue) || activeDays),
             vehicleNumber,
+            driverId: assignedDriverId,
+            driverName: assignedDriverName,
+            driverPhone: assignedDriverPhone,
             rentalType: rentalType || 'Chauffeur Driven',
             fuelPlan: fuelPlan || 'Self Fueling',
             travelScope: travelScope || 'Intra-City',
@@ -3045,6 +3075,9 @@ router.get('/:id', async (req, res) => {
         const booking = await Booking.findById(req.params.id);
         if (!booking) {
             return res.status(404).json({ message: "Booking not found" });
+        }
+        if (!await bookingAccess(req, booking)) {
+            return res.status(403).json({ message: "Forbidden." });
         }
         res.json(booking);
     } catch (err) {

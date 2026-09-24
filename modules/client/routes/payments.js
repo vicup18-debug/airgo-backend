@@ -44,6 +44,9 @@ router.post('/initialize', async (req, res) => {
         if (!claimed) return res.status(409).json({ message: 'Payment is already being initialized.' });
         const payload = { email, amount: String(amount),
             currency: 'NGN', reference, metadata: JSON.stringify({ bookingId: String(booking._id) }) };
+        if (typeof req.body.callbackUrl === 'string' && /^(https?:\/\/|airgo:\/\/)/i.test(req.body.callbackUrl)) {
+            payload.callback_url = req.body.callbackUrl;
+        }
         if (channels[method]) payload.channels = channels[method];
         const response = await axios.post('https://api.paystack.co/transaction/initialize', payload,
             { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });

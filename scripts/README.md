@@ -26,6 +26,7 @@ directly to scripts.
 ## Common commands
 
     npm run db:reset
+    npm run db:seed-cars                 # idempotently create/update demo hire cars
     npm run db:migrate-memberships          # dry run
     npm run db:migrate-memberships -- --apply
     npm run scripts:check-db

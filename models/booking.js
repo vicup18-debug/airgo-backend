@@ -11,6 +11,7 @@ const bookingSchema = new mongoose.Schema({
     partnerName: { type: String },
     driverId: { type: String },
     driverName: { type: String },
+    driverPhone: { type: String },
     driverArrivedAt: { type: Date },
     tripStartedAt: { type: Date },
 
@@ -32,6 +33,11 @@ const bookingSchema = new mongoose.Schema({
     clientEmail: { type: String },
     clientPhone: { type: String },
     deliveryAddress: { type: String },
+    pickupAddress: { type: String },
+    destinationAddress: { type: String },
+    stops: [{ type: String }],
+    durationUnit: { type: String, enum: ['hour', 'day'], default: 'day' },
+    durationValue: { type: Number, min: 1, default: 1 },
     pickupCoords: {
         type: { type: String, enum: ['Point'], default: 'Point' },
         coordinates: { type: [Number] }

@@ -60,11 +60,25 @@ router.get('/', async (req, res) => {
             cars = await Car.find(query).sort({ createdAt: -1 });
         } else {
             query.isApproved = true;
-            cars = await Car.find(query).select('-netPrice').sort({ createdAt: -1 });
+            cars = await Car.find(query).select('-netPrice -driverEmail -driverPhone').sort({ createdAt: -1 });
         }
         res.status(200).json(cars);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+
+// GET one approved, available car for client booking screens.
+router.get('/:id', async (req, res, next) => {
+    // Named routes below (for example /unapproved/all) must keep handling their own requests.
+    if (!/^[a-f\d]{24}$/i.test(req.params.id)) return next();
+    try {
+        const car = await Car.findOne({ _id: req.params.id, available: true, isApproved: true })
+            .select('-netPrice -driverEmail -driverPhone');
+        if (!car) return res.status(404).json({ message: 'Car not found or unavailable.' });
+        res.status(200).json(car);
+    } catch (err) {
+        res.status(500).json({ message: 'Error fetching car.', error: err.message });
     }
 });
 
