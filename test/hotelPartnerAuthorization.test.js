@@ -36,10 +36,27 @@ test('client, driver, and car partner accounts are forbidden', async () => {
     }
 });
 
-test('unapproved hotel partners are forbidden', async () => {
+test('pending hotel partners can manage listings before approval', async () => {
     const res = responseRecorder();
     let nextCalled = false;
-    await hotelPartnerMiddleware({ user: { role: 'partner', partnerType: 'hotel', isActive: true, isApproved: false, isEmailVerified: true } }, res, () => { nextCalled = true; });
+    const membership = { app: 'property', role: 'property-owner', status: 'pending' };
+    const req = {
+        user: { role: 'partner', partnerType: 'hotel', isActive: true, isApproved: false, isEmailVerified: true },
+        appMemberships: [membership]
+    };
+    await hotelPartnerMiddleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, true);
+    assert.equal(req.appMembership, membership);
+    assert.equal(res.statusCode, 200);
+});
+
+test('rejected property memberships remain forbidden', async () => {
+    const res = responseRecorder();
+    let nextCalled = false;
+    await hotelPartnerMiddleware({
+        user: { role: 'partner', partnerType: 'hotel', isActive: true, isEmailVerified: true },
+        appMemberships: [{ app: 'property', role: 'property-owner', status: 'rejected' }]
+    }, res, () => { nextCalled = true; });
     assert.equal(nextCalled, false);
     assert.equal(res.statusCode, 403);
 });

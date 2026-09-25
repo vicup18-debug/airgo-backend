@@ -1371,6 +1371,20 @@ router.post('/', async (req, res) => {
                 return res.status(404).json({ message: "Room type invalid." });
             }
 
+            if (!hotelDoc && selectedRoom) {
+                const propertyMatch = [
+                    { name: selectedRoom.hotelName, partnerId: selectedRoom.partnerId }
+                ];
+                if (mongoose.Types.ObjectId.isValid(selectedRoom.propertyId)) {
+                    propertyMatch.unshift({ _id: selectedRoom.propertyId });
+                }
+                hotelDoc = await Hotel.findOne({ $or: propertyMatch });
+            }
+            if (!hotelDoc || hotelDoc.isApproved !== true || hotelDoc.isActive === false ||
+                (selectedRoom && (selectedRoom.isApproved !== true || selectedRoom.isActive === false))) {
+                return res.status(404).json({ message: "This stay is unavailable." });
+            }
+
             computedPrice = stayPrice(selectedRoom || hotelDoc, activeDays, roomsRequested).total;
 
             if (!selectedRoom && roomsRequested > 1) {

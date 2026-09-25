@@ -27,16 +27,17 @@ const authMiddleware = async (req, res, next) => {
         const identity = userDocument.toObject();
         const authApp = normalizeApp(decoded.app);
         const memberships = await membershipsForUser(identity, authApp || undefined);
-        const approvedMembership = authApp
-            ? memberships.find(item => item.app === authApp && item.status === 'approved')
+        const appMembership = authApp
+            ? memberships.find(item => item.app === authApp && item.status === 'approved') ||
+                memberships.find(item => item.app === authApp) || null
             : null;
-        const effective = approvedMembership ? compatibleRole(approvedMembership, identity) : null;
+        const effective = appMembership ? compatibleRole(appMembership, identity) : null;
 
         req.identity = identity;
         req.identityRole = identity.role;
         req.authApp = authApp;
         req.appMemberships = memberships;
-        req.appMembership = approvedMembership || null;
+        req.appMembership = appMembership;
         req.user = effective ? { ...identity, ...effective } : identity;
         next();
     } catch (error) {
@@ -78,9 +79,10 @@ const hotelPartnerMiddleware = async (req, res, next) => {
         if (user.isActive === false || user.isDeleted === true) {
             return res.status(403).json({ error: 'This partner account is not active.' });
         }
-        if (membership ? membership.status !== 'approved' : user.isApproved !== true) {
-            return res.status(403).json({ error: 'This partner account is awaiting approval.' });
+        if (membership && !['approved', 'pending'].includes(membership.status)) {
+            return res.status(403).json({ error: 'This property membership is ' + membership.status + '.' });
         }
+        req.appMembership = membership || null;
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && user.isEmailVerified !== true) {
             return res.status(403).json({ error: 'Verify your email address before using the hotel partner app.' });
         }

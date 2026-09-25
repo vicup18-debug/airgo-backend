@@ -466,7 +466,7 @@ router.post('/partner-login', async (req, res) => {
                 user: { id: user._id, name: user.name, email: user.email, phoneNumber: user.phoneNumber }
             });
         }
-        if (membership.status !== 'approved') {
+        if (!['approved', 'pending'].includes(membership.status)) {
             return res.status(403).json({
                 code: `APP_ACCESS_${membership.status.toUpperCase()}`,
                 message: `Your property application is ${membership.status}.`,
@@ -491,7 +491,7 @@ router.post('/partner-login', async (req, res) => {
                 role: effective.role,
                 partnerType: effective.partnerType,
                 businessName: propertyProfile?.businessName || user.businessName,
-                isApproved: true,
+                isApproved: membership.status === 'approved',
                 membershipRole: membership.role
             },
             membership: membershipSummary(membership)
@@ -593,7 +593,8 @@ router.get('/partner-application/:id', async (req, res) => {
 // authorization. Deactivated or reclassified partners lose access immediately.
 router.get('/partner-session', authMiddleware, hotelPartnerMiddleware, async (req, res) => {
     const user = req.user;
-    const membership = req.appMemberships?.find(item => item.app === 'property' && item.status === 'approved');
+    const membership = req.appMembership;
+    const effective = compatibleRole(membership, user);
     const propertyProfile = membership?._id
         ? await PropertyPartnerProfile.findOne({ membershipId: membership._id }).lean()
         : null;
@@ -603,10 +604,10 @@ router.get('/partner-session', authMiddleware, hotelPartnerMiddleware, async (re
             name: user.name,
             email: user.email,
             phoneNumber: user.phoneNumber,
-            role: user.role,
-            partnerType: user.partnerType,
+            role: effective.role,
+            partnerType: effective.partnerType,
             businessName: propertyProfile?.businessName || user.businessName,
-            isApproved: membership ? true : user.isApproved,
+            isApproved: membership ? membership.status === 'approved' : user.isApproved === true,
             membershipRole: membership?.role
         },
         membership: membership ? membershipSummary(membership) : null
