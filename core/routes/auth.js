@@ -172,8 +172,9 @@ router.post('/register', async (req, res) => {
         const {
             name, email, password, phone, role,
             businessName, partnerType, businessAddress,
-            idNumber, idDocumentUrl,
-            cacNumber, cacCertificateUrl, driversLicenseUrl,
+            idNumber, idDocumentUrl, idDocumentDataUrl,
+            cacNumber, cacCertificateUrl, driversLicenseUrl, driversLicenseDataUrl,
+            vehicleRegistrationDataUrl, roadworthinessDataUrl, insuranceDataUrl,
             profileImageUrl,
             bankName, accountNumber, accountName, bankCode, partnerId, city, app
         } = req.body;
@@ -224,6 +225,17 @@ router.post('/register', async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
 
+        let persistedIdDocumentUrl = idDocumentUrl || '';
+        let persistedDriversLicenseUrl = driversLicenseUrl || '';
+        if (idDocumentDataUrl) persistedIdDocumentUrl = saveRegistrationDocument(idDocumentDataUrl, 'vehicle-id');
+        if (driversLicenseDataUrl) persistedDriversLicenseUrl = saveRegistrationDocument(driversLicenseDataUrl, 'vehicle-license');
+        const vehicleRegistrationDocumentUrl = vehicleRegistrationDataUrl
+            ? saveRegistrationDocument(vehicleRegistrationDataUrl, 'vehicle-registration') : '';
+        const roadworthinessDocumentUrl = roadworthinessDataUrl
+            ? saveRegistrationDocument(roadworthinessDataUrl, 'vehicle-roadworthiness') : '';
+        const insuranceDocumentUrl = insuranceDataUrl
+            ? saveRegistrationDocument(insuranceDataUrl, 'vehicle-insurance') : '';
+
         // 🟢 FIXED: Added the missing fields to be saved in MongoDB
         const verificationToken = createVerificationToken(app);
         
@@ -234,13 +246,13 @@ router.post('/register', async (req, res) => {
             phoneNumber: phone,
             profileImageUrl: profileImageUrl || '',
             idNumber: idNumber || '',
-            idDocumentUrl: idDocumentUrl || '',
+            idDocumentUrl: persistedIdDocumentUrl,
             businessName: businessName || '',
             partnerType: partnerType || 'none',
             businessAddress: businessAddress || '',
             cacNumber: cacNumber || '',
             cacCertificateUrl: cacCertificateUrl || '',
-            driversLicenseUrl: driversLicenseUrl || '',
+            driversLicenseUrl: persistedDriversLicenseUrl,
             role: role || 'client',
             verificationToken: verificationToken,
             verificationTokenExpires: Date.now() + 24 * 3600000, // 24 hours
@@ -261,7 +273,14 @@ router.post('/register', async (req, res) => {
                 submittedFrom: normalizeApp(app) || 'client',
                 ...(access.app === 'property' ? { propertyType: partnerType === 'apartment' ? 'apartment' : 'hotel' } : {})
             },
-            profile: profileForRegistration(user, access, req.body)
+            profile: profileForRegistration(user, access, {
+                ...req.body,
+                idDocumentUrl: persistedIdDocumentUrl,
+                driversLicenseUrl: persistedDriversLicenseUrl,
+                vehicleRegistrationDocumentUrl,
+                roadworthinessDocumentUrl,
+                insuranceDocumentUrl
+            })
         }) : null;
 
         // Send email asynchronously (don't block response if SMTP fails in dev)
@@ -339,7 +358,7 @@ router.post('/login', async (req, res) => {
 
         // 1. Find the user by email
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) return res.status(400).json({ message: "Invalid credentials" });
+        if (!user) return res.status(400).json({ code: 'INVALID_CREDENTIALS', message: "Invalid credentials" });
 
         // 🟢 CHECK IF ACCOUNT IS LOCKED
         if (user.lockUntil && user.lockUntil > Date.now()) {
@@ -364,7 +383,7 @@ router.post('/login', async (req, res) => {
                 user.lockUntil = Date.now() + 15 * 60 * 1000; // 15 mins
             }
             await user.save();
-            return res.status(400).json({ message: "Invalid credentials" });
+            return res.status(400).json({ code: 'INVALID_CREDENTIALS', message: "Invalid credentials" });
         }
 
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && !user.isEmailVerified && user.role !== 'admin') {
@@ -375,7 +394,7 @@ router.post('/login', async (req, res) => {
         if (requestedApp) {
             const memberships = await membershipsForUser(user, requestedApp);
             membership = memberships.find(item => item.status === 'approved') || memberships[0] || null;
-            if (membership && membership.status !== 'approved') {
+            if (membership && !['approved', 'pending'].includes(membership.status)) {
                 return res.status(403).json({
                     code: `APP_ACCESS_${membership.status.toUpperCase()}`,
                     message: `Your ${requestedApp} application is ${membership.status}.`,

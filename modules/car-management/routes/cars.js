@@ -5,8 +5,13 @@ const jwt = require('jsonwebtoken');
 const User = require('../../../models/user');
 const { authMiddleware, requireAppAccess, superadminMiddleware } = require('../../../middleware/auth');
 const { compatibleRole, createMembership, membershipsForUser, profileForRegistration } = require('../../../services/appAccess');
+const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 
-const vehicleManagerAccess = requireAppAccess('vehicle', ['dispatcher', 'fleet-manager', 'car-hire-partner']);
+const vehicleManagerAccess = requireAppAccess(
+    'vehicle',
+    ['dispatcher', 'fleet-manager', 'car-hire-partner'],
+    { allowPending: true }
+);
 
 async function carOwnerOrAdmin(req, res, next) {
     if (['admin', 'superadmin'].includes(req.identityRole || req.user.role)) return next();
@@ -65,6 +70,26 @@ router.get('/', async (req, res) => {
         res.status(200).json(cars);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+
+// Partner-facing inventory. Unlike the public catalogue, this includes unavailable and pending-approval cars.
+router.get('/mine', authMiddleware, vehicleManagerAccess, async (req, res) => {
+    try {
+        const partnerId = String(req.user._id);
+        const cars = await Car.find({ partnerId }).sort({ createdAt: -1 });
+        res.status(200).json(cars);
+    } catch (error) {
+        res.status(500).json({ message: 'Error fetching your vehicles.', error: error.message });
+    }
+});
+
+router.post('/uploads', authMiddleware, vehicleManagerAccess, async (req, res) => {
+    try {
+        const url = saveRegistrationDocument(req.body.dataUrl, `vehicle-${req.user._id}`);
+        res.status(201).json({ url });
+    } catch (error) {
+        res.status(400).json({ message: error.message });
     }
 });
 

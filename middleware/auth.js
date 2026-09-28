@@ -106,7 +106,7 @@ const accountOwnerOrAdminMiddleware = async (req, res, next) => {
     next();
 };
 
-const requireAppAccess = (app, roles = []) => async (req, res, next) => {
+const requireAppAccess = (app, roles = [], options = {}) => async (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthorized.' });
     if (['admin', 'superadmin'].includes(req.identityRole || req.user.role)) return next();
     if (req.user.isActive === false || req.user.isDeleted === true) {
@@ -122,7 +122,8 @@ const requireAppAccess = (app, roles = []) => async (req, res, next) => {
             error: `This account is not enrolled in the ${app} app.`
         });
     }
-    if (membership.status !== 'approved') {
+    const allowedStatuses = options.allowPending ? ['approved', 'pending'] : ['approved'];
+    if (!allowedStatuses.includes(membership.status)) {
         return res.status(403).json({
             code: `APP_ACCESS_${String(membership.status).toUpperCase()}`,
             error: `Your ${app} app access is ${membership.status}.`

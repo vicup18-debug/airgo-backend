@@ -73,11 +73,25 @@ router.post('/', async (req, res) => {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
             distance, offeredPrice = '0', travelScope, city,
-            pickupCoords, dropoffCoords
+            pickupCoords, dropoffCoords, requestType = 'ride', deliveryDetails
         } = req.body;
 
         if (!fromAddress || !toAddress || !checkIn) {
             return res.status(400).json({ message: "Missing required fields (fromAddress, toAddress, checkIn)." });
+        }
+
+        if (!['ride', 'delivery'].includes(requestType)) {
+            return res.status(400).json({ message: "requestType must be either ride or delivery." });
+        }
+
+        if (requestType === 'delivery') {
+            const validSizes = ['Document', 'Small', 'Medium', 'Large'];
+            const validPayers = ['pickup', 'dropoff'];
+            if (!deliveryDetails || !validSizes.includes(deliveryDetails.packageSize) ||
+                !deliveryDetails.recipientName?.trim() || !deliveryDetails.recipientPhone?.trim() ||
+                !validPayers.includes(deliveryDetails.payer)) {
+                return res.status(400).json({ message: "Delivery requests require a valid package size, recipient name, recipient phone, and payer." });
+            }
         }
 
         const clientUserId = userId || authUser._id.toString();
@@ -122,6 +136,15 @@ router.post('/', async (req, res) => {
             distance: Number(distance) || 0,
             offeredPrice,
             travelScope: travelScope || 'Intra-City',
+            requestType,
+            deliveryDetails: requestType === 'delivery' ? {
+                packageSize: deliveryDetails.packageSize,
+                fragile: Boolean(deliveryDetails.fragile),
+                description: String(deliveryDetails.description || '').trim(),
+                recipientName: deliveryDetails.recipientName.trim(),
+                recipientPhone: deliveryDetails.recipientPhone.trim(),
+                payer: deliveryDetails.payer
+            } : undefined,
             city: city || '',
             status: 'pending',
             pickupCoords: parsedPickupCoords,
@@ -314,6 +337,30 @@ router.get('/user/:userId', async (req, res) => {
     } catch (error) {
         console.error("Error fetching user ride requests:", error);
         res.status(500).json({ message: "Error fetching user ride requests" });
+    }
+});
+
+// Retrieve one request for client polling while drivers bid.
+router.get('/:id', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) {
+            return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        }
+
+        const rideRequest = await RideRequest.findById(req.params.id);
+        if (!rideRequest) return res.status(404).json({ message: "Ride request not found." });
+
+        const ownsRequest = authUser._id.toString() === rideRequest.userId;
+        const canManageRequests = ['driver', 'admin', 'superadmin'].includes(authUser.role);
+        if (!ownsRequest && !canManageRequests) {
+            return res.status(403).json({ message: "Forbidden. You cannot view this request." });
+        }
+
+        res.status(200).json(rideRequest);
+    } catch (error) {
+        console.error("Error fetching ride request:", error);
+        res.status(500).json({ message: "Error fetching ride request" });
     }
 });
 
@@ -648,11 +695,12 @@ router.put('/:id/select-driver', async (req, res) => {
         const commissionAmount = Math.round(grossPrice * 0.11);
         const netPayout = grossPrice - commissionAmount;
 
+        const isDelivery = rideRequest.requestType === 'delivery';
         const newBooking = new Booking({
             userId: rideRequest.userId,
-            itemId: 'taxi_ride',
+            itemId: isDelivery ? 'package_delivery' : 'taxi_ride',
             rideRequestId: rideRequest._id.toString(),
-            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemName: `${isDelivery ? 'Package Delivery' : 'Taxi Ride'}: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
             partnerName: partnerName,

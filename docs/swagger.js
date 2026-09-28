@@ -177,6 +177,13 @@ const spec = {
                 properties: {
                     _id: { type: 'string' }, userId: { type: 'string' }, fromAddress: { type: 'string' }, toAddress: { type: 'string' },
                     pickupCoords: { $ref: '#/components/schemas/GeoJsonPoint' }, dropoffCoords: { $ref: '#/components/schemas/GeoJsonPoint' },
+                    requestType: { type: 'string', enum: ['ride', 'delivery'] },
+                    deliveryDetails: {
+                        type: 'object', properties: {
+                            packageSize: { type: 'string', enum: ['Document', 'Small', 'Medium', 'Large'] }, fragile: { type: 'boolean' },
+                            description: { type: 'string' }, recipientName: { type: 'string' }, recipientPhone: { type: 'string' }, payer: { type: 'string', enum: ['pickup', 'dropoff'] }
+                        }
+                    },
                     offeredPrice: { type: 'string' }, status: { type: 'string' }, driverOffers: { type: 'array', items: { type: 'object' } }
                 }
             },
@@ -299,7 +306,7 @@ add('get', '/api/auth/partners', 'Authentication', 'List partner and driver acco
 add('get', '/api/access', 'App Access', 'List memberships for the authenticated identity', { security: true, response: { type: 'object', properties: { memberships: { type: 'array', items: ref('AppMembership') } } } });
 add('get', '/api/access/session/{app}', 'App Access', 'Validate an app-scoped session', { security: true, response: { type: 'object', properties: { user: ref('User'), membership: ref('AppMembership') } } });
 add('post', '/api/access/enroll', 'App Access', 'Enroll an existing identity in another Airgo app', { description: 'The caller must first authenticate the existing identity. Vehicle and property enrollments start as pending.', security: true, body: 'EnrollmentRequest', status: '201', response: { type: 'object', properties: { message: { type: 'string' }, membership: ref('AppMembership'), applicationId: { type: 'string' }, applicationStatusToken: { type: 'string' } } } });
-add('get', '/api/access/applications', 'App Access', 'List vehicle and property access applications', { security: true, response: { type: 'array', items: ref('AppMembership') } });
+add('get', '/api/access/applications', 'App Access', 'List applications with vehicle documents, registered cars, and photos', { security: true, response: { type: 'array', items: ref('AppMembership') } });
 add('put', '/api/access/{membershipId}/status', 'App Access', 'Approve, reject, or suspend an app membership', { security: true, body: { type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['approved', 'rejected', 'suspended'] } } }, response: 'AppMembership' });
 
 // Discovery and stays
@@ -361,6 +368,7 @@ add('post', '/api/payments/webhook', 'Payments', 'Receive Paystack webhook event
 add('post', '/api/ride-requests', 'Rides', 'Create a ride request', { security: true, body: 'RideRequest', response: 'RideRequest' });
 add('get', '/api/ride-requests/available', 'Rides', 'Find pending ride requests within 5 km', { security: true, parameters: [query('lat', { type: 'number' }), query('lon', { type: 'number' })], response: { type: 'array', items: ref('RideRequest') } });
 add('get', '/api/ride-requests/user/{userId}', 'Rides', 'List a passenger’s ride requests', { security: true, response: { type: 'array', items: ref('RideRequest') } });
+add('get', '/api/ride-requests/{id}', 'Rides', 'Get one ride or delivery request for live bid polling', { security: true, response: 'RideRequest' });
 add('post', '/api/ride-requests/{id}/driver-offers', 'Rides', 'Submit or replace the current driver’s fare bid', { security: true, body: { type: 'object', required: ['fare'], properties: { fare: { type: 'number', minimum: 1 }, vehicleDetails: { type: 'string' } } }, status: '200', response: 'RideRequest' });
 add('delete', '/api/ride-requests/{id}/driver-offers/me', 'Rides', 'Withdraw the current driver’s bid', { security: true, status: '200', response: 'RideRequest' });
 add('post', '/api/ride-requests/{id}/accept', 'Rides', 'Accept the passenger’s offered fare and create a Pending Escrow booking', { security: true, status: '200', response: { type: 'object', properties: { message: { type: 'string' }, booking: ref('Booking') } } });

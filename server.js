@@ -59,7 +59,7 @@ const corsOptions = {
 app.use(cors(corsOptions));
 // Need raw body for Paystack Webhook Signature Verification
 app.use(express.json({
-    limit: '25mb',
+    limit: '64mb',
     verify: (req, res, buf) => {
         req.rawBody = buf;
     }
