@@ -2508,6 +2508,16 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
         booking.status = 'Accepted';
         return null;
     }
+    // The customer may answer an owner's price with their own; it always goes back to the owner.
+    if (actor === 'client' && (offerStatus === 'Pending Partner' || counterPrice !== undefined)) {
+        if (booking.offerStatus !== 'Pending Client') return 'There is no owner price to counter.';
+        const amount = offerAmount(counterPrice);
+        if (!amount) return 'A valid counter price is required.';
+        booking.offeredPrice = String(amount);
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Pending Partner';
+        return null;
+    }
     if (actor === 'partner' && (offerStatus === 'Pending Client' || counterPrice !== undefined)) {
         if (!open) return 'There is no open offer to counter.';
         const amount = offerAmount(counterPrice);
@@ -2517,7 +2527,7 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
         booking.offerStatus = 'Pending Client';
         return null;
     }
-    return actor === 'client' ? 'Customers can only accept or decline an offer.' : 'Unsupported offer change.';
+    return 'Unsupported offer change.';
 }
 
 // 🛠️ 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
@@ -2578,9 +2588,9 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
-            if (offerStatus !== undefined) {
+            if (offerStatus !== undefined || counterPrice !== undefined) {
                 // The customer can only answer an open offer; any totalPrice they send is ignored.
-                const problem = applyOfferChange(booking, 'client', { offerStatus });
+                const problem = applyOfferChange(booking, 'client', { offerStatus, counterPrice });
                 if (problem) return res.status(409).json({ message: problem });
                 updated = true;
                 if (offerStatus === 'Accepted') {

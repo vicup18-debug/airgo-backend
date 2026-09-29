@@ -46,9 +46,17 @@ test('offers cannot change once a booking is paid or the trip has started', () =
   }
 });
 
-test('customers cannot counter or change the price directly', () => {
-  const b = booking({ offerStatus: 'Pending Client', counterPrice: '4300' });
-  assert.match(applyOfferChange(b, 'client', { offerStatus: 'Pending Client', counterPrice: '1' }), /only accept or decline/);
+test('customer counter goes back to the owner and cannot be paid until accepted', () => {
+  const b = booking({ offerStatus: 'Pending Client', counterPrice: '270000', totalPrice: '270000' });
+  assert.equal(applyOfferChange(b, 'client', { offerStatus: 'Pending Partner', counterPrice: '240000' }), null);
+  assert.equal(b.offerStatus, 'Pending Partner');
+  assert.equal(b.totalPrice, '240000');
+  assert.match(applyOfferChange(b, 'client', { offerStatus: 'Accepted' }), /no offer waiting/);
+});
+
+test('customer cannot counter when no owner price is waiting', () => {
+  const b = booking({ offerStatus: 'Pending Partner' });
+  assert.match(applyOfferChange(b, 'client', { offerStatus: 'Pending Partner', counterPrice: '1' }), /no owner price to counter/);
 });
 
 test('driver alerts do not include customer contact details', () => {
