@@ -101,3 +101,94 @@ test('there is no default JWT secret outside development and test', () => {
   assert.throws(() => getJwtSecret(), /JWT_SECRET is not set/);
   process.env.JWT_SECRET = saved.secret; process.env.NODE_ENV = saved.env;
 });
+
+// --- Withdrawing an agreed price, and refunding payments that should not have happened ---
+
+test('customer can withdraw an accepted price before paying', () => {
+  const b = booking({ offerStatus: 'Accepted', status: 'Accepted' });
+  assert.equal(applyOfferChange(b, 'client', { offerStatus: 'Rejected' }), null);
+  assert.equal(b.status, 'Cancelled');
+});
+
+test('an accepted price cannot be withdrawn once a payment has started', () => {
+  const b = booking({ offerStatus: 'Accepted', status: 'Accepted', paymentReference: 'AGO-1' });
+  assert.match(applyOfferChange(b, 'client', { offerStatus: 'Rejected' }), /no open offer/);
+  assert.equal(b.status, 'Accepted');
+});
+
+const Booking = require('../models/booking');
+const axios = require('axios');
+const { confirmBookingPayment } = require('../modules/client/routes/booking');
+
+function stubPayments(stored, { alreadyRefunded = false } = {}) {
+  const calls = { updates: [], refunds: [] };
+  const original = { findById: Booking.findById, updateOne: Booking.updateOne, post: axios.post };
+  process.env.PAYSTACK_SECRET_KEY = 'sk_test_stub';
+  Booking.findById = async () => stored;
+  Booking.updateOne = async (filter, update) => {
+    calls.updates.push({ filter, update });
+    return { modifiedCount: alreadyRefunded && update.$push ? 0 : 1 };
+  };
+  axios.post = async (url, body) => {
+    calls.refunds.push({ url, body });
+    return { data: { status: true, data: { id: 99, status: 'pending' } } };
+  };
+  const restore = () => {
+    Booking.findById = original.findById;
+    Booking.updateOne = original.updateOne;
+    axios.post = original.post;
+  };
+  return { calls, restore };
+}
+
+test('the same payment reported twice is not processed or refunded again', async () => {
+  const stored = { _id: 'b1', status: 'Paid - Escrow Secured', paidReference: 'AGO-A', paymentReference: 'AGO-A' };
+  const { calls, restore } = stubPayments(stored);
+  try {
+    assert.equal(await confirmBookingPayment('b1', 'AGO-A'), stored);
+    assert.equal(calls.updates.length, 0);
+    assert.equal(calls.refunds.length, 0);
+  } finally { restore(); }
+});
+
+test('a second successful payment on a paid booking is refunded in full', async () => {
+  const stored = { _id: 'b1', status: 'Paid - Escrow Secured', paidReference: 'AGO-A', paymentReference: 'AGO-B' };
+  const { calls, restore } = stubPayments(stored);
+  try {
+    assert.equal(await confirmBookingPayment('b1', 'AGO-B'), stored);
+    assert.equal(stored.status, 'Paid - Escrow Secured');
+    assert.equal(stored.paidReference, 'AGO-A');
+    assert.equal(calls.refunds.length, 1);
+    assert.equal(calls.refunds[0].body.transaction, 'AGO-B');
+    assert.equal(calls.refunds[0].body.amount, undefined); // full refund
+    assert.equal(calls.updates[1].update.$set['duplicatePayments.$.refundId'], '99');
+  } finally { restore(); }
+});
+
+test('older paid bookings without a recorded paid reference are also protected', async () => {
+  const stored = { _id: 'b1', status: 'Completed & Awaiting Disbursement', paymentReference: 'AGO-A' };
+  const { calls, restore } = stubPayments(stored);
+  try {
+    await confirmBookingPayment('b1', 'AGO-OLD');
+    assert.equal(calls.refunds[0].body.transaction, 'AGO-OLD');
+  } finally { restore(); }
+});
+
+test('a duplicate payment is only refunded once when Paystack repeats the webhook', async () => {
+  const stored = { _id: 'b1', status: 'Paid - Escrow Secured', paidReference: 'AGO-A' };
+  const { calls, restore } = stubPayments(stored, { alreadyRefunded: true });
+  try {
+    await confirmBookingPayment('b1', 'AGO-B');
+    assert.equal(calls.refunds.length, 0);
+  } finally { restore(); }
+});
+
+test('a payment that lands after the booking was cancelled is refunded and not confirmed', async () => {
+  const stored = { _id: 'b1', status: 'Cancelled', paymentReference: 'AGO-A' };
+  const { calls, restore } = stubPayments(stored);
+  try {
+    assert.equal(await confirmBookingPayment('b1', 'AGO-A'), null);
+    assert.equal(stored.status, 'Cancelled');
+    assert.equal(calls.refunds[0].body.transaction, 'AGO-A');
+  } finally { restore(); }
+});

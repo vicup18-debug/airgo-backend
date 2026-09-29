@@ -777,9 +777,59 @@ const verifyPaystackPayment = async (reference, expectedAmountString, expectedBo
 };
 
 // 🟢 CONFIRM PAYMENT AND TRIGGER WORKFLOWS
+// Statuses that mean the customer has already paid for this booking.
+const ALREADY_PAID_STATUSES = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid Out',
+    'Completed & Awaiting Disbursement', 'Completed & Disbursed'];
+
+/**
+ * Refunds, in full, a successful Paystack charge that should not have happened: a second payment
+ * for a booking that was already paid, or a payment that landed after the booking was cancelled.
+ * Each reference is only ever refunded once, even if Paystack sends the webhook again.
+ */
+const refundUnexpectedPayment = async (booking, reference, why) => {
+    const claimed = await Booking.updateOne(
+        { _id: booking._id, 'duplicatePayments.reference': { $ne: reference } },
+        { $push: { duplicatePayments: { reference, detectedAt: new Date(), refundStatus: 'initiating' } } });
+    if (!claimed.modifiedCount) return;
+    console.warn(`Booking ${booking._id}: refunding payment ${reference} (${why}).`);
+    const record = (fields) => Booking.updateOne({ _id: booking._id, 'duplicatePayments.reference': reference },
+        { $set: Object.fromEntries(Object.entries(fields).map(([key, value]) => [`duplicatePayments.$.${key}`, value])) });
+    const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+    if (!secret) {
+        await record({ refundStatus: 'needs_review', error: 'Paystack is not configured.' });
+        return;
+    }
+    try {
+        const axios = require('axios');
+        const response = await axios.post('https://api.paystack.co/refund', {
+            transaction: reference, merchant_note: `Airgo booking ${booking._id}: ${why}`
+        }, { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
+        if (!response.data?.status || !response.data?.data?.id) throw new Error(response.data?.message || 'Refund was not accepted.');
+        await record({ refundId: String(response.data.data.id), refundStatus: response.data.data.status || 'pending' });
+    } catch (error) {
+        // A timed-out request may still have reached Paystack, so a person must check before retrying.
+        console.error(`Refund of payment ${reference} for booking ${booking._id} needs review:`, error.message);
+        await record({ refundStatus: 'needs_review', error: error.response?.data?.message || error.message });
+    }
+};
+
 const confirmBookingPayment = async (bookingId, reference) => {
     const booking = await Booking.findById(bookingId);
     if (!booking) return null;
+    if (reference) {
+        // The same payment reported again (webhook retry, status poll): nothing to do.
+        if (booking.paidReference === reference) return booking;
+        const paidWith = booking.paidReference ||
+            (ALREADY_PAID_STATUSES.includes(booking.status) ? booking.paymentReference : null);
+        if (paidWith && paidWith !== reference) {
+            await refundUnexpectedPayment(booking, reference, 'duplicate payment');
+            return booking;
+        }
+        if (booking.status === 'Cancelled' && !paidWith && !booking.refundId) {
+            await refundUnexpectedPayment(booking, reference, 'paid after the booking was cancelled');
+            return null;
+        }
+    }
     const postTripPayment = booking.itemType === 'car' && ['Completed', 'Trip Ended'].includes(booking.status);
     if (!postTripPayment && !['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured'].includes(booking.status)) return null;
 
@@ -787,6 +837,7 @@ const confirmBookingPayment = async (bookingId, reference) => {
     booking.status = postTripPayment ? 'Completed & Awaiting Disbursement' : 'Paid - Escrow Secured';
     if (reference) {
         booking.paymentReference = reference;
+        booking.paidReference = reference;
     }
 
     if (postTripPayment) {
@@ -2493,7 +2544,9 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
     if (OFFER_LOCKED_STATUSES.includes(booking.status)) return 'Offers can no longer change on this booking.';
     const open = ['Pending Partner', 'Pending Client'].includes(booking.offerStatus);
     if (offerStatus === 'Rejected') {
-        if (!open) return 'There is no open offer to decline.';
+        // An agreed price can still be withdrawn before anyone starts paying for it.
+        const withdrawable = booking.offerStatus === 'Accepted' && !booking.paymentReference;
+        if (!open && !withdrawable) return 'There is no open offer to decline.';
         booking.offerStatus = 'Rejected';
         booking.status = 'Cancelled';
         return null;
@@ -3091,6 +3144,7 @@ router.setIo = (io) => {
 };
 
 router.confirmBookingPayment = confirmBookingPayment;
+router.refundUnexpectedPayment = refundUnexpectedPayment;
 // 🟢 Admin: Get all Trip Payments
 router.get('/trip-payments/all', async (req, res) => {
     try {

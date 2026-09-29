@@ -53,6 +53,20 @@ const bookingSchema = new mongoose.Schema({
     // Earlier Paystack attempts that failed or were abandoned. A late success on one of them
     // must still confirm this booking (see the webhook and payment status lookups).
     previousPaymentReferences: { type: [String], default: undefined, index: true },
+    // The Paystack reference that actually paid for this booking.
+    paidReference: { type: String },
+    // Extra successful charges for a booking that was already paid (or cancelled before the
+    // payment landed). Each one is refunded in full automatically; failed refunds need review.
+    duplicatePayments: {
+        type: [{
+            reference: String,
+            detectedAt: Date,
+            refundId: String,
+            refundStatus: String,
+            error: String
+        }],
+        default: undefined
+    },
     refundId: { type: String },
     refundStatus: { type: String },
     refundAmount: { type: Number },
