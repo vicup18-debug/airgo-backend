@@ -1,11 +1,12 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/user');
+const { getJwtSecret } = require('./jwtSecret');
 
 async function bookingAccess(req, booking) {
     const bearer = req.headers.authorization;
     if (!bearer?.startsWith('Bearer ')) return null;
     try {
-        const decoded = jwt.verify(bearer.slice(7), process.env.JWT_SECRET || 'airgo_secret_key');
+        const decoded = jwt.verify(bearer.slice(7), getJwtSecret());
         if (decoded.purpose === 'booking-access' && decoded.bookingId === String(booking._id)) {
             return { scope: 'booking' };
         }

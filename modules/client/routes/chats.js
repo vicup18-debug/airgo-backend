@@ -4,8 +4,9 @@ const jwt = require('jsonwebtoken');
 const Message = require('../../../models/message');
 const Booking = require('../../../models/booking');
 const User = require('../../../models/user');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+const JWT_SECRET = getJwtSecret();
 
 // Local Auth Helper
 async function getAuthUser(req) {

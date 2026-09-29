@@ -17,6 +17,8 @@ const { sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
 const { stayPrice } = require('../../../utils/stayPricing');
 const { bookingAccess } = require('../../../utils/bookingAccess');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
+const { requestForDrivers } = require('../../../services/socketAccess');
 
 let ioInstance = null;
 
@@ -65,7 +67,8 @@ const broadcastBookingUpdate = (req, booking) => {
             if (booking.driverId) {
                 io.to(booking.driverId.toString()).emit('booking_updated', booking);
             }
-            io.to('drivers_room').emit('booking_updated', booking);
+            // Not sent to the whole drivers channel: it carried every customer's contact details
+            // to every connected driver. Assigned drivers/partners already get it in their own rooms.
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
 
@@ -842,9 +845,6 @@ const confirmBookingPayment = async (bookingId, reference) => {
                 console.log(`📡 WebSocket: payment_received & booking_updated emitted to partner_${booking.partnerId} for booking ${booking._id}`);
             }
 
-            // Notify general drivers channel
-            ioInstance.to('drivers_room').emit('booking_updated', booking);
-            ioInstance.to('drivers_room').emit('payment_received', booking);
         }
 
         // FCM background push — confirms payment to both parties even if app is sleeping
@@ -994,7 +994,7 @@ async function getAuthUser(req) {
             return null;
         }
         const token = authHeader.split(' ')[1];
-        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const JWT_SECRET = getJwtSecret();
         const decoded = jwt.verify(token, JWT_SECRET);
         if (!decoded || !decoded.userId) {
             return null;
@@ -1202,7 +1202,7 @@ router.post('/', async (req, res) => {
         let phoneVerified = false;
         if (phoneVerificationToken) {
             try {
-                const verification = jwt.verify(phoneVerificationToken, process.env.JWT_SECRET || 'airgo_secret_key');
+                const verification = jwt.verify(phoneVerificationToken, getJwtSecret());
                 const normalizedPhone = require('./phone').normalizePhone(clientPhone);
                 if (verification.purpose !== 'phone-verification' || verification.phone !== normalizedPhone) {
                     return res.status(400).json({ message: 'Phone verification does not match the booking phone.' });
@@ -1583,10 +1583,10 @@ router.post('/', async (req, res) => {
             if (io) {
                 const bookingCity = savedBooking.city ? savedBooking.city.toLowerCase().trim() : '';
                 if (bookingCity) {
-                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', savedBooking);
+                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', requestForDrivers(savedBooking));
                     console.log(`📡 WebSocket: New booking request broadcast to drivers_${bookingCity} for ${savedBooking._id}`);
                 } else {
-                    io.to('drivers_room').emit('new_booking_request', savedBooking);
+                    io.to('drivers_room').emit('new_booking_request', requestForDrivers(savedBooking));
                     console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
                 }
             }
@@ -1673,7 +1673,7 @@ router.post('/', async (req, res) => {
             message: 'Booking created, awaiting payment.',
             bookingId: savedBooking._id,
             bookingToken: (phoneVerified || (!authUser && savedBooking.itemType === 'hotel')) ? jwt.sign({ purpose: 'booking-access', bookingId: String(savedBooking._id) },
-                process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' }) : undefined
+                getJwtSecret(), { expiresIn: '7d' }) : undefined
         });
 
     } catch (error) {
@@ -2472,6 +2472,51 @@ router.put('/:id/select-driver', async (req, res) => {
     }
 });
 
+// 🛠️ Offer negotiation rules used by PUT /bookings/:id.
+// Whoever accepts an offer gets the OTHER side's standing price (booking.totalPrice for the
+// customer's counter, booking.counterPrice for the driver's). A price sent by the accepting
+// party is never used, so nobody can accept a ride or stay at a price they made up.
+const OFFER_LOCKED_STATUSES = ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Completed',
+    'Completed & Awaiting Disbursement', 'Trip Started', 'Trip Start Pending', 'Trip End Pending', 'Trip Ended', 'Cancelled'];
+const offerAmount = (value) => Math.round(Number(String(value ?? '').replace(/[^0-9.]/g, ''))) || 0;
+const setOfferPrice = (booking, amount) => {
+    booking.totalPrice = String(amount);
+    booking.commissionAmount = Math.round(amount * 0.11);
+    booking.netPayout = amount - booking.commissionAmount;
+};
+
+/** Applies an accept / decline / counter. Returns an error message, or null when applied. */
+function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
+    if (OFFER_LOCKED_STATUSES.includes(booking.status)) return 'Offers can no longer change on this booking.';
+    const open = ['Pending Partner', 'Pending Client'].includes(booking.offerStatus);
+    if (offerStatus === 'Rejected') {
+        if (!open) return 'There is no open offer to decline.';
+        booking.offerStatus = 'Rejected';
+        booking.status = 'Cancelled';
+        return null;
+    }
+    if (offerStatus === 'Accepted') {
+        const waitingOn = actor === 'client' ? 'Pending Client' : 'Pending Partner';
+        if (booking.offerStatus !== waitingOn) return 'There is no offer waiting for your answer.';
+        const amount = actor === 'client' ? offerAmount(booking.counterPrice || booking.totalPrice) : offerAmount(booking.totalPrice);
+        if (!amount) return 'The offer has no valid price.';
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Accepted';
+        booking.status = 'Accepted';
+        return null;
+    }
+    if (actor === 'partner' && (offerStatus === 'Pending Client' || counterPrice !== undefined)) {
+        if (!open) return 'There is no open offer to counter.';
+        const amount = offerAmount(counterPrice);
+        if (!amount) return 'A valid counter price is required.';
+        booking.counterPrice = String(amount);
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Pending Client';
+        return null;
+    }
+    return actor === 'client' ? 'Customers can only accept or decline an offer.' : 'Unsupported offer change.';
+}
+
 // 🛠️ 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {
@@ -2507,34 +2552,12 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
-            if (offerStatus !== undefined) {
-                booking.offerStatus = offerStatus;
-                updated = true;
-                if (offerStatus === 'Accepted') {
-                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
-                    if (newPrice !== undefined && newPrice !== null) {
-                        booking.totalPrice = String(newPrice);
-                        // Re-calculate netPayout and commissionAmount
-                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
-                        if (gross > 0) {
-                            let commissionAmount = Math.round(gross * 0.11);
-                            let netPayout = gross - commissionAmount;
-                            booking.commissionAmount = commissionAmount;
-                            booking.netPayout = netPayout;
-                        }
-                    }
-                    booking.status = 'Accepted';
-                } else if (offerStatus === 'Rejected') {
-                    booking.status = 'Cancelled';
-                    await releaseInventory(booking);
-                }
-            }
-            if (counterPrice !== undefined) {
-                booking.counterPrice = counterPrice;
-                updated = true;
-            }
-            if (totalPrice !== undefined) {
-                booking.totalPrice = totalPrice;
+            if (offerStatus !== undefined || counterPrice !== undefined || totalPrice !== undefined) {
+                // Older driver apps send the counter amount as totalPrice too; it is only used as a counter.
+                const counter = counterPrice !== undefined ? counterPrice : (offerStatus === 'Pending Client' ? totalPrice : undefined);
+                const problem = applyOfferChange(booking, 'partner', { offerStatus, counterPrice: counter });
+                if (problem) return res.status(409).json({ message: problem });
+                if (booking.status === 'Cancelled') await releaseInventory(booking);
                 updated = true;
             }
             if (!updated) {
@@ -2553,23 +2576,11 @@ router.put('/:id', async (req, res) => {
                 updated = true;
             }
             if (offerStatus !== undefined) {
-                booking.offerStatus = offerStatus;
+                // The customer can only answer an open offer; any totalPrice they send is ignored.
+                const problem = applyOfferChange(booking, 'client', { offerStatus });
+                if (problem) return res.status(409).json({ message: problem });
                 updated = true;
                 if (offerStatus === 'Accepted') {
-                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
-                    if (newPrice !== undefined && newPrice !== null) {
-                        booking.totalPrice = String(newPrice);
-                        // Re-calculate netPayout and commissionAmount based on new accepted totalPrice!
-                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
-                        if (gross > 0) {
-                            let commissionAmount = Math.round(gross * 0.11);
-                            let netPayout = gross - commissionAmount;
-                            booking.commissionAmount = commissionAmount;
-                            booking.netPayout = netPayout;
-                        }
-                    }
-                    booking.status = 'Accepted';
-                    
                     if (booking.driverId) {
                         const { sendPushNotification } = require('../../../utils/firebase');
                         sendPushNotification(
@@ -2580,7 +2591,6 @@ router.put('/:id', async (req, res) => {
                         ).catch(console.error);
                     }
                 } else if (offerStatus === 'Rejected') {
-                    booking.status = 'Cancelled';
                     await releaseInventory(booking);
                     
                     if (booking.driverId) {
@@ -3100,4 +3110,6 @@ router.get('/:id', async (req, res) => {
     }
 });
 
+// Exposed for the negotiation tests in test/securityFixes.test.js.
+router.applyOfferChange = applyOfferChange;
 module.exports = router;

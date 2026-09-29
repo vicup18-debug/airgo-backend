@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
 const { bookingAccess } = require('../utils/bookingAccess');
 
-const secret = process.env.JWT_SECRET || 'airgo_secret_key';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-only-secret';
+const secret = process.env.JWT_SECRET;
 const booking = { _id: '507f1f77bcf86cd799439011', userId: '507f191e810c19729de860ea' };
 
 test('phone-verified guest token grants access only to its booking', async () => {

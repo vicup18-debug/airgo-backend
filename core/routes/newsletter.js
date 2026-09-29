@@ -5,6 +5,7 @@ const User = require('../../models/user');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const axios = require('axios');
+const { getJwtSecret } = require('../../utils/jwtSecret');
 
 // 🔒 Helper to authenticate Admin / Superadmin
 async function getAuthAdmin(req) {
@@ -14,7 +15,7 @@ async function getAuthAdmin(req) {
             return null;
         }
         const token = authHeader.split(' ')[1];
-        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const JWT_SECRET = getJwtSecret();
         const decoded = jwt.verify(token, JWT_SECRET);
         if (!decoded || !decoded.userId) {
             return null;

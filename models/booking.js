@@ -50,6 +50,9 @@ const bookingSchema = new mongoose.Schema({
 
     // 🟢 AIRGO ESCROW & PAYMENT SYSTEM
     paymentReference: { type: String, required: false },
+    // Earlier Paystack attempts that failed or were abandoned. A late success on one of them
+    // must still confirm this booking (see the webhook and payment status lookups).
+    previousPaymentReferences: { type: [String], default: undefined, index: true },
     refundId: { type: String },
     refundStatus: { type: String },
     refundAmount: { type: Number },

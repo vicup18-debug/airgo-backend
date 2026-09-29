@@ -22,6 +22,7 @@ const {
 } = require('../../services/appAccess');
 const { saveRegistrationDocument } = require('../../utils/registrationDocuments');
 
+const { getJwtSecret } = require('../../utils/jwtSecret');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 let transporter;
@@ -394,7 +395,7 @@ router.post('/login', async (req, res) => {
         // 3. Create a secure token (VIP Pass)
         const token = jwt.sign(
             { userId: user._id, ...(requestedApp ? { app: requestedApp } : {}) },
-            process.env.JWT_SECRET || 'airgo_secret_key',
+            getJwtSecret(),
             { expiresIn: requestedApp && !membership ? '1h' : '7d' }
         );
         const effective = membership ? compatibleRole(membership, user) : { role: user.role, partnerType: user.partnerType };
@@ -457,7 +458,7 @@ router.post('/partner-login', async (req, res) => {
         const memberships = await membershipsForUser(user, 'property');
         const membership = memberships.find(item => item.status === 'approved') || memberships[0] || null;
         if (!membership) {
-            const enrollmentToken = jwt.sign({ userId: user._id, app: 'property' }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '1h' });
+            const enrollmentToken = jwt.sign({ userId: user._id, app: 'property' }, getJwtSecret(), { expiresIn: '1h' });
             return res.status(200).json({
                 token: enrollmentToken,
                 enrollmentRequired: true,
@@ -478,7 +479,7 @@ router.post('/partner-login', async (req, res) => {
         user.lockUntil = undefined;
         await user.save();
 
-        const token = jwt.sign({ userId: user._id, app: 'property' }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
+        const token = jwt.sign({ userId: user._id, app: 'property' }, getJwtSecret(), { expiresIn: '7d' });
         const effective = compatibleRole(membership, user);
         const propertyProfile = await PropertyPartnerProfile.findOne({ membershipId: membership._id }).lean();
         res.status(200).json({
@@ -907,7 +908,7 @@ router.post('/google', async (req, res) => {
             await user.save();
         }
 
-        const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' });
+        const token = jwt.sign({ userId: user._id }, getJwtSecret(), { expiresIn: '7d' });
         
         res.status(200).json({
             token,

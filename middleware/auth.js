@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/user');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../services/appAccess');
+const { getJwtSecret } = require('../utils/jwtSecret');
 
 const authMiddleware = async (req, res, next) => {
     try {
@@ -14,7 +15,7 @@ const authMiddleware = async (req, res, next) => {
             return res.status(401).json({ error: 'Unauthorized. Token not found.' });
         }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'airgo_secret_key');
+        const decoded = jwt.verify(token, getJwtSecret());
         if (!decoded || !decoded.userId) {
             return res.status(401).json({ error: 'Unauthorized. Invalid token.' });
         }

@@ -9,6 +9,8 @@ const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
+const { requestForDrivers } = require('../../../services/socketAccess');
 
 let ioInstance = null;
 
@@ -20,7 +22,7 @@ async function getAuthUser(req) {
             return null;
         }
         const token = authHeader.split(' ')[1];
-        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const JWT_SECRET = getJwtSecret();
         const decoded = jwt.verify(token, JWT_SECRET);
         if (!decoded || !decoded.userId) {
             return null;
@@ -167,7 +169,7 @@ router.post('/', async (req, res) => {
         if (io && nearbyDrivers.length > 0) {
             nearbyDrivers.forEach(driver => {
                 const driverRoom = driver._id.toString();
-                io.to(driverRoom).emit('new_booking_request', savedRequest);
+                io.to(driverRoom).emit('new_booking_request', requestForDrivers(savedRequest));
                 console.log(`📡 WebSocket: Sniper dispatched ride request to nearby driver room: ${driverRoom}`);
             });
         }
@@ -282,14 +284,14 @@ router.get('/available', async (req, res) => {
                     }
                     return false; // Exclude if pickup coordinates cannot be verified
                 });
-                return res.status(200).json(filteredRequests);
+                return res.status(200).json(filteredRequests.map(requestForDrivers));
             } else {
                 // If driver has no verified GPS coordinates, return empty list to protect proximity integrity
                 return res.status(200).json([]);
             }
         }
 
-        res.status(200).json(requests);
+        res.status(200).json(requests.map(requestForDrivers));
     } catch (error) {
         console.error("Error fetching available ride requests:", error);
         res.status(500).json({ message: "Error fetching available ride requests" });
