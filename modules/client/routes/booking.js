@@ -1563,7 +1563,10 @@ router.post('/', async (req, res) => {
             referredBy,
             createdBy,
             isOffer: isOffer || false,
-            offerStatus: offerStatus || 'None',
+            // A new offer always waits for the owner; the customer cannot create it pre-accepted.
+            offerStatus: authUser && ['admin', 'superadmin'].includes(authUser.role)
+                ? (offerStatus || (isOffer ? 'Pending Partner' : 'None'))
+                : (isOffer ? 'Pending Partner' : 'None'),
             offeredPrice: offeredPrice || '',
             counterPrice: counterPrice || '',
             couponCode,

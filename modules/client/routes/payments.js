@@ -35,6 +35,10 @@ router.post('/initialize', async (req, res) => {
         const access = await bookingAccess(req, booking);
         if (!access) return res.status(403).json({ message: 'Forbidden.' });
         const isRideHailingBooking = booking.itemType === 'car' && Boolean(booking.rideRequestId);
+        // A customer's price offer can only be paid once the owner or driver has accepted it.
+        if (booking.isOffer && booking.offerStatus !== 'Accepted') {
+            return res.status(409).json({ message: 'This offer has not been accepted yet.' });
+        }
         const payableStatuses = isRideHailingBooking
             ? ['Completed', 'Trip Ended']
             : ['Pending Escrow', 'Accepted'];
