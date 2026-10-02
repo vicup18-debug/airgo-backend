@@ -1,6 +1,7 @@
 const express = require('express');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
 const router = express.Router();
 const recentSends = new Map();
 
@@ -51,7 +52,7 @@ router.post('/verify-code', async (req, res) => {
             { auth: config.auth, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10000 });
         if (response.data.status !== 'approved') return res.status(400).json({ message: 'Incorrect or expired code.' });
         const verificationToken = jwt.sign({ phone, purpose: 'phone-verification' },
-            process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '15m' });
+            getJwtSecret(), { expiresIn: '15m' });
         res.json({ phone, verified: true, verificationToken });
     } catch (error) {
         res.status(error.response?.status || 400).json({ message: error.response?.data?.message || error.message });

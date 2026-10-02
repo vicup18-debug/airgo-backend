@@ -17,6 +17,8 @@ const { sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
 const { stayPrice } = require('../../../utils/stayPricing');
 const { bookingAccess } = require('../../../utils/bookingAccess');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
+const { requestForDrivers } = require('../../../services/socketAccess');
 
 let ioInstance = null;
 
@@ -65,7 +67,8 @@ const broadcastBookingUpdate = (req, booking) => {
             if (booking.driverId) {
                 io.to(booking.driverId.toString()).emit('booking_updated', booking);
             }
-            io.to('drivers_room').emit('booking_updated', booking);
+            // Not sent to the whole drivers channel: it carried every customer's contact details
+            // to every connected driver. Assigned drivers/partners already get it in their own rooms.
             console.log(`📡 WebSocket: booking_updated event broadcast for ${booking._id}`);
         }
 
@@ -797,9 +800,59 @@ const verifyPaystackPayment = async (reference, expectedAmountString, expectedBo
 };
 
 // 🟢 CONFIRM PAYMENT AND TRIGGER WORKFLOWS
+// Statuses that mean the customer has already paid for this booking.
+const ALREADY_PAID_STATUSES = ['Paid', 'Paid - Escrow Secured', 'Approved for Disbursement', 'Paid Out',
+    'Completed & Awaiting Disbursement', 'Completed & Disbursed'];
+
+/**
+ * Refunds, in full, a successful Paystack charge that should not have happened: a second payment
+ * for a booking that was already paid, or a payment that landed after the booking was cancelled.
+ * Each reference is only ever refunded once, even if Paystack sends the webhook again.
+ */
+const refundUnexpectedPayment = async (booking, reference, why) => {
+    const claimed = await Booking.updateOne(
+        { _id: booking._id, 'duplicatePayments.reference': { $ne: reference } },
+        { $push: { duplicatePayments: { reference, detectedAt: new Date(), refundStatus: 'initiating' } } });
+    if (!claimed.modifiedCount) return;
+    console.warn(`Booking ${booking._id}: refunding payment ${reference} (${why}).`);
+    const record = (fields) => Booking.updateOne({ _id: booking._id, 'duplicatePayments.reference': reference },
+        { $set: Object.fromEntries(Object.entries(fields).map(([key, value]) => [`duplicatePayments.$.${key}`, value])) });
+    const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+    if (!secret) {
+        await record({ refundStatus: 'needs_review', error: 'Paystack is not configured.' });
+        return;
+    }
+    try {
+        const axios = require('axios');
+        const response = await axios.post('https://api.paystack.co/refund', {
+            transaction: reference, merchant_note: `Airgo booking ${booking._id}: ${why}`
+        }, { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
+        if (!response.data?.status || !response.data?.data?.id) throw new Error(response.data?.message || 'Refund was not accepted.');
+        await record({ refundId: String(response.data.data.id), refundStatus: response.data.data.status || 'pending' });
+    } catch (error) {
+        // A timed-out request may still have reached Paystack, so a person must check before retrying.
+        console.error(`Refund of payment ${reference} for booking ${booking._id} needs review:`, error.message);
+        await record({ refundStatus: 'needs_review', error: error.response?.data?.message || error.message });
+    }
+};
+
 const confirmBookingPayment = async (bookingId, reference) => {
     const booking = await Booking.findById(bookingId);
     if (!booking) return null;
+    if (reference) {
+        // The same payment reported again (webhook retry, status poll): nothing to do.
+        if (booking.paidReference === reference) return booking;
+        const paidWith = booking.paidReference ||
+            (ALREADY_PAID_STATUSES.includes(booking.status) ? booking.paymentReference : null);
+        if (paidWith && paidWith !== reference) {
+            await refundUnexpectedPayment(booking, reference, 'duplicate payment');
+            return booking;
+        }
+        if (booking.status === 'Cancelled' && !paidWith && !booking.refundId) {
+            await refundUnexpectedPayment(booking, reference, 'paid after the booking was cancelled');
+            return null;
+        }
+    }
     const postTripPayment = booking.itemType === 'car' && ['Completed', 'Trip Ended'].includes(booking.status);
     if (!postTripPayment && !['Pending Escrow', 'Accepted', 'Paid', 'Paid - Escrow Secured'].includes(booking.status)) return null;
 
@@ -807,6 +860,7 @@ const confirmBookingPayment = async (bookingId, reference) => {
     booking.status = postTripPayment ? 'Completed & Awaiting Disbursement' : 'Paid - Escrow Secured';
     if (reference) {
         booking.paymentReference = reference;
+        booking.paidReference = reference;
     }
 
     if (postTripPayment) {
@@ -865,9 +919,6 @@ const confirmBookingPayment = async (bookingId, reference) => {
                 console.log(`📡 WebSocket: payment_received & booking_updated emitted to partner_${booking.partnerId} for booking ${booking._id}`);
             }
 
-            // Notify general drivers channel
-            ioInstance.to('drivers_room').emit('booking_updated', booking);
-            ioInstance.to('drivers_room').emit('payment_received', booking);
         }
 
         // FCM background push — confirms payment to both parties even if app is sleeping
@@ -1018,7 +1069,7 @@ async function getAuthUser(req) {
             return null;
         }
         const token = authHeader.split(' ')[1];
-        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const JWT_SECRET = getJwtSecret();
         const decoded = jwt.verify(token, JWT_SECRET);
         if (!decoded || !decoded.userId) {
             return null;
@@ -1226,7 +1277,7 @@ router.post('/', async (req, res) => {
         let phoneVerified = false;
         if (phoneVerificationToken) {
             try {
-                const verification = jwt.verify(phoneVerificationToken, process.env.JWT_SECRET || 'airgo_secret_key');
+                const verification = jwt.verify(phoneVerificationToken, getJwtSecret());
                 const normalizedPhone = require('./phone').normalizePhone(clientPhone);
                 if (verification.purpose !== 'phone-verification' || verification.phone !== normalizedPhone) {
                     return res.status(400).json({ message: 'Phone verification does not match the booking phone.' });
@@ -1587,7 +1638,10 @@ router.post('/', async (req, res) => {
             referredBy,
             createdBy,
             isOffer: isOffer || false,
-            offerStatus: offerStatus || 'None',
+            // A new offer always waits for the owner; the customer cannot create it pre-accepted.
+            offerStatus: authUser && ['admin', 'superadmin'].includes(authUser.role)
+                ? (offerStatus || (isOffer ? 'Pending Partner' : 'None'))
+                : (isOffer ? 'Pending Partner' : 'None'),
             offeredPrice: offeredPrice || '',
             counterPrice: counterPrice || '',
             couponCode,
@@ -1607,10 +1661,10 @@ router.post('/', async (req, res) => {
             if (io) {
                 const bookingCity = savedBooking.city ? savedBooking.city.toLowerCase().trim() : '';
                 if (bookingCity) {
-                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', savedBooking);
+                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', requestForDrivers(savedBooking));
                     console.log(`📡 WebSocket: New booking request broadcast to drivers_${bookingCity} for ${savedBooking._id}`);
                 } else {
-                    io.to('drivers_room').emit('new_booking_request', savedBooking);
+                    io.to('drivers_room').emit('new_booking_request', requestForDrivers(savedBooking));
                     console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
                 }
             }
@@ -1697,7 +1751,7 @@ router.post('/', async (req, res) => {
             message: 'Booking created, awaiting payment.',
             bookingId: savedBooking._id,
             bookingToken: (phoneVerified || (!authUser && savedBooking.itemType === 'hotel')) ? jwt.sign({ purpose: 'booking-access', bookingId: String(savedBooking._id) },
-                process.env.JWT_SECRET || 'airgo_secret_key', { expiresIn: '7d' }) : undefined
+                getJwtSecret(), { expiresIn: '7d' }) : undefined
         });
 
     } catch (error) {
@@ -2502,6 +2556,63 @@ router.put('/:id/select-driver', async (req, res) => {
     }
 });
 
+// 🛠️ Offer negotiation rules used by PUT /bookings/:id.
+// Whoever accepts an offer gets the OTHER side's standing price (booking.totalPrice for the
+// customer's counter, booking.counterPrice for the driver's). A price sent by the accepting
+// party is never used, so nobody can accept a ride or stay at a price they made up.
+const OFFER_LOCKED_STATUSES = ['Paid', 'Paid - Escrow Secured', 'Paid Out', 'Approved for Disbursement', 'Completed',
+    'Completed & Awaiting Disbursement', 'Trip Started', 'Trip Start Pending', 'Trip End Pending', 'Trip Ended', 'Cancelled'];
+const offerAmount = (value) => Math.round(Number(String(value ?? '').replace(/[^0-9.]/g, ''))) || 0;
+const setOfferPrice = (booking, amount) => {
+    booking.totalPrice = String(amount);
+    booking.commissionAmount = Math.round(amount * 0.11);
+    booking.netPayout = amount - booking.commissionAmount;
+};
+
+/** Applies an accept / decline / counter. Returns an error message, or null when applied. */
+function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
+    if (OFFER_LOCKED_STATUSES.includes(booking.status)) return 'Offers can no longer change on this booking.';
+    const open = ['Pending Partner', 'Pending Client'].includes(booking.offerStatus);
+    if (offerStatus === 'Rejected') {
+        // An agreed price can still be withdrawn before anyone starts paying for it.
+        const withdrawable = booking.offerStatus === 'Accepted' && !booking.paymentReference;
+        if (!open && !withdrawable) return 'There is no open offer to decline.';
+        booking.offerStatus = 'Rejected';
+        booking.status = 'Cancelled';
+        return null;
+    }
+    if (offerStatus === 'Accepted') {
+        const waitingOn = actor === 'client' ? 'Pending Client' : 'Pending Partner';
+        if (booking.offerStatus !== waitingOn) return 'There is no offer waiting for your answer.';
+        const amount = actor === 'client' ? offerAmount(booking.counterPrice || booking.totalPrice) : offerAmount(booking.totalPrice);
+        if (!amount) return 'The offer has no valid price.';
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Accepted';
+        booking.status = 'Accepted';
+        return null;
+    }
+    // The customer may answer an owner's price with their own; it always goes back to the owner.
+    if (actor === 'client' && (offerStatus === 'Pending Partner' || counterPrice !== undefined)) {
+        if (booking.offerStatus !== 'Pending Client') return 'There is no owner price to counter.';
+        const amount = offerAmount(counterPrice);
+        if (!amount) return 'A valid counter price is required.';
+        booking.offeredPrice = String(amount);
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Pending Partner';
+        return null;
+    }
+    if (actor === 'partner' && (offerStatus === 'Pending Client' || counterPrice !== undefined)) {
+        if (!open) return 'There is no open offer to counter.';
+        const amount = offerAmount(counterPrice);
+        if (!amount) return 'A valid counter price is required.';
+        booking.counterPrice = String(amount);
+        setOfferPrice(booking, amount);
+        booking.offerStatus = 'Pending Client';
+        return null;
+    }
+    return 'Unsupported offer change.';
+}
+
 // 🛠️ 5. PUT: Edit Booking Details, Recalculate Pricing, & Shift Calendar Matrix slots
 router.put('/:id', async (req, res) => {
     try {
@@ -2537,34 +2648,12 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
-            if (offerStatus !== undefined) {
-                booking.offerStatus = offerStatus;
-                updated = true;
-                if (offerStatus === 'Accepted') {
-                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
-                    if (newPrice !== undefined && newPrice !== null) {
-                        booking.totalPrice = String(newPrice);
-                        // Re-calculate netPayout and commissionAmount
-                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
-                        if (gross > 0) {
-                            let commissionAmount = Math.round(gross * 0.11);
-                            let netPayout = gross - commissionAmount;
-                            booking.commissionAmount = commissionAmount;
-                            booking.netPayout = netPayout;
-                        }
-                    }
-                    booking.status = 'Accepted';
-                } else if (offerStatus === 'Rejected') {
-                    booking.status = 'Cancelled';
-                    await releaseInventory(booking);
-                }
-            }
-            if (counterPrice !== undefined) {
-                booking.counterPrice = counterPrice;
-                updated = true;
-            }
-            if (totalPrice !== undefined) {
-                booking.totalPrice = totalPrice;
+            if (offerStatus !== undefined || counterPrice !== undefined || totalPrice !== undefined) {
+                // Older driver apps send the counter amount as totalPrice too; it is only used as a counter.
+                const counter = counterPrice !== undefined ? counterPrice : (offerStatus === 'Pending Client' ? totalPrice : undefined);
+                const problem = applyOfferChange(booking, 'partner', { offerStatus, counterPrice: counter });
+                if (problem) return res.status(409).json({ message: problem });
+                if (booking.status === 'Cancelled') await releaseInventory(booking);
                 updated = true;
             }
             if (!updated) {
@@ -2582,24 +2671,12 @@ router.put('/:id', async (req, res) => {
                 booking.vehiclePlateStatus = vehiclePlateStatus;
                 updated = true;
             }
-            if (offerStatus !== undefined) {
-                booking.offerStatus = offerStatus;
+            if (offerStatus !== undefined || counterPrice !== undefined) {
+                // The customer can only answer an open offer; any totalPrice they send is ignored.
+                const problem = applyOfferChange(booking, 'client', { offerStatus, counterPrice });
+                if (problem) return res.status(409).json({ message: problem });
                 updated = true;
                 if (offerStatus === 'Accepted') {
-                    const newPrice = totalPrice !== undefined ? totalPrice : booking.counterPrice;
-                    if (newPrice !== undefined && newPrice !== null) {
-                        booking.totalPrice = String(newPrice);
-                        // Re-calculate netPayout and commissionAmount based on new accepted totalPrice!
-                        const gross = parseFloat(String(newPrice).replace(/[^0-9.-]+/g,"")) || 0;
-                        if (gross > 0) {
-                            let commissionAmount = Math.round(gross * 0.11);
-                            let netPayout = gross - commissionAmount;
-                            booking.commissionAmount = commissionAmount;
-                            booking.netPayout = netPayout;
-                        }
-                    }
-                    booking.status = 'Accepted';
-                    
                     if (booking.driverId) {
                         const { sendPushNotification } = require('../../../utils/firebase');
                         sendPushNotification(
@@ -2610,7 +2687,6 @@ router.put('/:id', async (req, res) => {
                         ).catch(console.error);
                     }
                 } else if (offerStatus === 'Rejected') {
-                    booking.status = 'Cancelled';
                     await releaseInventory(booking);
                     
                     if (booking.driverId) {
@@ -3098,6 +3174,7 @@ router.setIo = (io) => {
 };
 
 router.confirmBookingPayment = confirmBookingPayment;
+router.refundUnexpectedPayment = refundUnexpectedPayment;
 // 🟢 Admin: Get all Trip Payments
 router.get('/trip-payments/all', async (req, res) => {
     try {
@@ -3130,4 +3207,6 @@ router.get('/:id', async (req, res) => {
     }
 });
 
+// Exposed for the negotiation tests in test/securityFixes.test.js.
+router.applyOfferChange = applyOfferChange;
 module.exports = router;

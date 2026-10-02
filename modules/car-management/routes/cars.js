@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../../../models/user');
 const { authMiddleware, requireAppAccess, superadminMiddleware } = require('../../../middleware/auth');
 const { compatibleRole, createMembership, membershipsForUser, profileForRegistration } = require('../../../services/appAccess');
+const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 
 const vehicleManagerAccess = requireAppAccess(
@@ -29,7 +30,7 @@ async function getAuthUser(req) {
             return null;
         }
         const token = authHeader.split(' ')[1];
-        const JWT_SECRET = process.env.JWT_SECRET || 'airgo_secret_key';
+        const JWT_SECRET = getJwtSecret();
         const decoded = jwt.verify(token, JWT_SECRET);
         if (!decoded || !decoded.userId) {
             return null;

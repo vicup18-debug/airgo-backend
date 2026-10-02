@@ -8,6 +8,9 @@ const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('./docs/swagger');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
+// Refuse to start without a real JWT secret (there is no built-in default any more).
+require('./utils/jwtSecret').assertJwtSecretConfigured();
+
 // Modular route registrars
 const { registerCoreRoutes } = require('./core');
 const clientModule = require('./modules/client');
@@ -133,7 +136,8 @@ app.post('/api/payments/webhook', async (req, res) => {
                     const target = await Booking.findById(bookingId);
                     const expected = target && Math.round(Number(String(target.totalPrice).replace(/[^0-9.-]/g, '')) * 100);
                     if (target && expected === event.data.amount &&
-                        (!target.paymentReference || target.paymentReference === reference)) {
+                        (!target.paymentReference || target.paymentReference === reference ||
+                            (target.previousPaymentReferences || []).includes(reference))) {
                         const booking = await clientModule.bookingRouter.confirmBookingPayment(bookingId, reference);
                         if (booking) console.log(`✅ Paystack Webhook Verified & Booking ${bookingId} marked as Paid.`);
                     } else {
@@ -201,22 +205,29 @@ mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db')
     .catch(err => console.log("❌ DB Connection Error:", err));
 
 // WebSocket Interaction Logic
+const { identifySocket, canJoinPersonalRoom, canJoinBookingRoom, canJoinDrivers } = require('./services/socketAccess');
+io.use(identifySocket);
+
 io.on('connection', (socket) => {
+    // Every room join is checked; a refused join is logged and ignored.
+    const refuse = (event, id) => console.warn(`🚫 Socket ${socket.id} (user ${socket.data.userId || 'anonymous'}) refused ${event} ${id || ''}`);
     console.log('⚡ Secure WebSocket Connection:', socket.id);
 
     // Join a specific booking room for real-time matching updates
-    socket.on('join_booking', ({ bookingId }) => {
+    socket.on('join_booking', async ({ bookingId } = {}) => {
+        if (!(await canJoinBookingRoom(socket, bookingId))) return refuse('join_booking', bookingId);
         socket.join(`booking_${bookingId}`);
         console.log(`👤 Socket ${socket.id} joined matching room: booking_${bookingId}`);
     });
 
-    socket.on('leave_booking', ({ bookingId }) => {
+    socket.on('leave_booking', ({ bookingId } = {}) => {
         socket.leave(`booking_${bookingId}`);
         console.log(`👤 Socket ${socket.id} left matching room: booking_${bookingId}`);
     });
 
     // Join drivers general channel for real-time alerts
-    socket.on('join_drivers', (data) => {
+    socket.on('join_drivers', async (data) => {
+        if (!(await canJoinDrivers(socket))) return refuse('join_drivers');
         socket.join('drivers_room');
         console.log(`👤 Socket ${socket.id} joined drivers general alert channel`);
         
@@ -228,7 +239,8 @@ io.on('connection', (socket) => {
     });
 
     // Join partner room for private booking payment alerts
-    socket.on('join_partner', ({ partnerId }) => {
+    socket.on('join_partner', async ({ partnerId } = {}) => {
+        if (!(await canJoinPersonalRoom(socket, partnerId))) return refuse('join_partner', partnerId);
         if (partnerId) {
             socket.join(`partner_${partnerId}`);
             console.log(`👤 Socket ${socket.id} joined partner room: partner_${partnerId}`);
@@ -236,7 +248,8 @@ io.on('connection', (socket) => {
     });
 
     // Join private driver room for targeted dispatches
-    socket.on('join_driver', async ({ driverId }) => {
+    socket.on('join_driver', async ({ driverId } = {}) => {
+        if (!(await canJoinPersonalRoom(socket, driverId))) return refuse('join_driver', driverId);
         if (driverId) {
             socket.join(driverId);
             socket.driverId = driverId;
@@ -252,19 +265,21 @@ io.on('connection', (socket) => {
     });
 
     // Join a specific booking room
-    socket.on('join_booking_chat', ({ bookingId }) => {
+    socket.on('join_booking_chat', async ({ bookingId } = {}) => {
+        if (!(await canJoinBookingRoom(socket, bookingId))) return refuse('join_booking_chat', bookingId);
         socket.join(bookingId);
         console.log(`👤 Socket ${socket.id} joined booking chat room: ${bookingId}`);
     });
 
     // Leave a specific booking room
-    socket.on('leave_booking_chat', ({ bookingId }) => {
+    socket.on('leave_booking_chat', ({ bookingId } = {}) => {
         socket.leave(bookingId);
         console.log(`👤 Socket ${socket.id} left booking chat room: ${bookingId}`);
     });
 
     // Join private user room for targeted notifications
-    socket.on('join_user', ({ userId }) => {
+    socket.on('join_user', async ({ userId } = {}) => {
+        if (!(await canJoinPersonalRoom(socket, userId))) return refuse('join_user', userId);
         if (userId) {
             socket.join(userId);
             console.log(`👤 Socket ${socket.id} joined user room: ${userId}`);
@@ -274,6 +289,8 @@ io.on('connection', (socket) => {
     // Real-time message broadcast & notification router
     socket.on('new_chat_message', async (message) => {
         if (!message || !message.bookingId) return;
+        // Only people in the booking may post into its chat.
+        if (!(await canJoinBookingRoom(socket, message.bookingId))) return refuse('new_chat_message', message.bookingId);
         // Broadcast the message to all participants actively in the chatroom
         io.to(message.bookingId).emit('receive_chat_message', message);
         console.log(`✉️ Chat message broadcast in room ${message.bookingId}`);
