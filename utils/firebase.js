@@ -1,5 +1,6 @@
 const { initializeApp, cert } = require('firebase-admin/app');
 const { getMessaging } = require('firebase-admin/messaging');
+const axios = require('axios');
 let messaging = null;
 
 try {
@@ -47,12 +48,29 @@ try {
  * @param {string}  body    — Notification body text
  * @param {object}  [data]  — Optional key/value string pairs attached to the data payload
  */
+const isExpoPushToken = token => /^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(String(token || ''));
+
+const sendExpoPush = async (token, title, body, data, channelId) => {
+    const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
+    if (process.env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
+    const response = await axios.post('https://exp.host/--/api/v2/push/send', {
+        to: token,
+        title: String(title),
+        body: String(body),
+        sound: 'default',
+        priority: 'high',
+        channelId,
+        data
+    }, { headers, timeout: 10000 });
+    return response.data?.data;
+};
+
 const sendPushNotification = async (userId, title, body, data = {}) => {
-    if (!messaging || !userId) return;
+    if (!userId) return;
     try {
         const User = require('../models/user');
-        const user = await User.findById(userId).select('fcmToken notificationPreferences').lean();
-        if (!user || !user.fcmToken) return;
+        const user = await User.findById(userId).select('fcmToken pushTokens notificationPreferences').lean();
+        if (!user) return;
 
         const notificationType = String(data.type || '');
         let preference = 'tripUpdates';
@@ -75,48 +93,72 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             stringData[k] = String(stringData[k]);
         });
 
+        const targetApp = stringData.targetApp || (stringData.click_action === '/driver' ? 'vehicle' : 'client');
         const androidChannelId = stringData.channelId || 'airgo-urgent-alerts';
         const customSound = stringData.sound || 'default';
         
         delete stringData.channelId;
         delete stringData.sound;
+        delete stringData.targetApp;
 
-        const payload = {
-            notification: {
-                title: String(title),
-                body: String(body)
-            },
-            data: stringData,
-            token: user.fcmToken,
-            android: {
-                priority: 'high',
-                notification: {
-                    sound: customSound,
-                    channelId: androidChannelId
+        const expoData = { ...stringData };
+        const destinations = [
+            ...(user.pushTokens || [])
+                .filter(item => item.app === targetApp)
+                .map(item => ({ token: item.token, provider: item.provider })),
+            ...(user.fcmToken ? [{ token: user.fcmToken, provider: isExpoPushToken(user.fcmToken) ? 'expo' : 'fcm' }] : [])
+        ].filter((item, index, all) => item.token && all.findIndex(candidate => candidate.token === item.token) === index);
+
+        for (const destination of destinations) {
+            if (destination.provider === 'expo' || isExpoPushToken(destination.token)) {
+                try {
+                    const ticket = await sendExpoPush(destination.token, title, body, expoData, androidChannelId);
+                    if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered') {
+                        await User.updateOne({ _id: userId }, { $pull: { pushTokens: { token: destination.token } } });
+                    }
+                } catch (error) {
+                    console.error(`❌ Expo Push failed for user ${userId}:`, error.response?.data || error.message);
                 }
-            },
-            apns: {
-                headers: { 'apns-priority': '10' },
-                payload: {
-                    aps: {
+                continue;
+            }
+            if (!messaging) continue;
+            const payload = {
+                notification: {
+                    title: String(title),
+                    body: String(body)
+                },
+                data: stringData,
+                token: destination.token,
+                android: {
+                    priority: 'high',
+                    notification: {
                         sound: customSound,
-                        contentAvailable: true
+                        channelId: androidChannelId
+                    }
+                },
+                apns: {
+                    headers: { 'apns-priority': '10' },
+                    payload: {
+                        aps: {
+                            sound: customSound,
+                            contentAvailable: true
+                        }
                     }
                 }
-            }
-        };
+            };
 
         // 🟢 FOR RIDE REQUESTS: We previously deleted the FCM "notification" block.
         // However, this caused Android to drop the notification entirely if the app was in deep sleep.
         // We now leave the notification block intact so Google Play Services guarantees delivery,
         // and we rely on Notifee in the background task to add the full-screen wake overlay if possible.
         
-        await messaging.send(payload);
-        console.log(`📡 FCM Push: Sent "${title}" to user ${userId}`);
+            await messaging.send(payload);
+        }
+        if (destinations.length) console.log(`📡 Push: Sent "${title}" to user ${userId}`);
     } catch (err) {
         // Never let FCM failures surface to callers — log and continue
         console.error(`❌ FCM Push failed for user ${userId}:`, err.message);
     }
 };
 
-module.exports = { messaging, sendPushNotification };
+module.exports = { isExpoPushToken, messaging, sendPushNotification };

@@ -12,6 +12,15 @@ const rideRequestSchema = new mongoose.Schema({
     distance: { type: Number, default: 0 },
     offeredPrice: { type: String, required: false, default: '0' },
     travelScope: { type: String, default: 'Intra-City' },
+    requestType: { type: String, enum: ['ride', 'delivery'], default: 'ride' },
+    deliveryDetails: {
+        packageSize: { type: String, enum: ['Document', 'Small', 'Medium', 'Large'] },
+        fragile: { type: Boolean, default: false },
+        description: { type: String, trim: true, maxlength: 500 },
+        recipientName: { type: String, trim: true, maxlength: 120 },
+        recipientPhone: { type: String, trim: true, maxlength: 40 },
+        payer: { type: String, enum: ['pickup', 'dropoff'] }
+    },
     status: { type: String, enum: ['pending', 'accepted', 'cancelled', 'countered', 'negotiating', 'Pending', 'Accepted', 'Cancelled', 'Countered', 'Negotiating'], default: 'pending' },
     driverOffers: [{
         driverId: { type: String, required: true },

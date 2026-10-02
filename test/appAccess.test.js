@@ -5,6 +5,7 @@ const {
     compatibleRole,
     legacyMemberships,
     normalizeApp,
+    profileForRegistration,
     roleForRegistration
 } = require('../services/appAccess');
 const { requireAppAccess } = require('../middleware/auth');
@@ -33,6 +34,23 @@ test('maps registrations to independent app roles', () => {
     assert.deepEqual(roleForRegistration({ app: 'vehicle', role: 'partner', partnerType: 'car' }), { app: 'vehicle', role: 'car-hire-partner' });
 });
 
+test('maps vehicle partner verification documents into the review profile', () => {
+    const profile = profileForRegistration({}, { app: 'vehicle', role: 'car-hire-partner' }, {
+        idDocumentUrl: '/uploads/id.pdf',
+        driversLicenseUrl: '/uploads/licence.pdf',
+        vehicleRegistrationDocumentUrl: '/uploads/registration.pdf',
+        roadworthinessDocumentUrl: '/uploads/roadworthy.pdf',
+        insuranceDocumentUrl: '/uploads/insurance.pdf',
+        vehicle: { make: 'Honda', colour: 'Black', plate: 'LAG-123-AA' }
+    });
+    assert.equal(profile.identityDocumentUrl, '/uploads/id.pdf');
+    assert.equal(profile.licenseDocumentUrl, '/uploads/licence.pdf');
+    assert.equal(profile.vehicleRegistrationDocumentUrl, '/uploads/registration.pdf');
+    assert.equal(profile.roadworthinessDocumentUrl, '/uploads/roadworthy.pdf');
+    assert.equal(profile.insuranceDocumentUrl, '/uploads/insurance.pdf');
+    assert.deepEqual(profile.vehicle, { make: 'Honda', colour: 'Black', plate: 'LAG-123-AA' });
+});
+
 test('converts legacy users without changing their identity record', () => {
     assert.deepEqual(legacyMemberships({ role: 'client', isApproved: true }), [
         { app: 'client', role: 'customer', status: 'approved', source: 'legacy' }
@@ -59,6 +77,20 @@ test('vehicle middleware authorizes an approved driver membership for a client i
     await middleware(req, res, () => { nextCalled = true; });
     assert.equal(nextCalled, true);
     assert.equal(req.appMembership.role, 'driver');
+});
+
+test('pending vehicle partners can manage draft car inventory when explicitly allowed', async () => {
+    const middleware = requireAppAccess('vehicle', ['car-hire-partner'], { allowPending: true });
+    const req = {
+        identityRole: 'partner',
+        user: { _id: 'partner-1', role: 'partner', partnerType: 'car', isActive: true, isDeleted: false },
+        appMemberships: [{ app: 'vehicle', role: 'car-hire-partner', status: 'pending' }]
+    };
+    const res = responseRecorder();
+    let nextCalled = false;
+    await middleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, true);
+    assert.equal(req.appMembership.status, 'pending');
 });
 
 test('app middleware keeps approval status independent', async () => {

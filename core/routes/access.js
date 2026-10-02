@@ -1,6 +1,8 @@
 const express = require('express');
 const AppMembership = require('../../models/appMembership');
 const User = require('../../models/user');
+const Car = require('../../models/cars');
+const VehiclePartnerProfile = require('../../models/vehiclePartnerProfile');
 const { authMiddleware, superadminMiddleware } = require('../../middleware/auth');
 const {
     compatibleRole,
@@ -52,7 +54,7 @@ router.get('/session/:app', authMiddleware, async (req, res) => {
             app
         });
     }
-    if (membership.status !== 'approved') {
+    if (!['approved', 'pending'].includes(membership.status)) {
         return res.status(403).json({
             code: `APP_ACCESS_${membership.status.toUpperCase()}`,
             message: `Your ${app} application is ${membership.status}.`,
@@ -86,6 +88,23 @@ router.post('/enroll', authMiddleware, async (req, res) => {
             enrollmentBody.idDocumentUrl = saveRegistrationDocument(req.body.idDocumentDataUrl, 'partner-id');
             enrollmentBody.cacCertificateUrl = saveRegistrationDocument(req.body.cacCertificateDataUrl, 'partner-cac');
         }
+        if (app === 'vehicle') {
+            if (req.body.idDocumentDataUrl) {
+                enrollmentBody.idDocumentUrl = saveRegistrationDocument(req.body.idDocumentDataUrl, 'vehicle-id');
+            }
+            if (req.body.driversLicenseDataUrl) {
+                enrollmentBody.driversLicenseUrl = saveRegistrationDocument(req.body.driversLicenseDataUrl, 'vehicle-license');
+            }
+            if (req.body.vehicleRegistrationDataUrl) {
+                enrollmentBody.vehicleRegistrationDocumentUrl = saveRegistrationDocument(req.body.vehicleRegistrationDataUrl, 'vehicle-registration');
+            }
+            if (req.body.roadworthinessDataUrl) {
+                enrollmentBody.roadworthinessDocumentUrl = saveRegistrationDocument(req.body.roadworthinessDataUrl, 'vehicle-roadworthiness');
+            }
+            if (req.body.insuranceDataUrl) {
+                enrollmentBody.insuranceDocumentUrl = saveRegistrationDocument(req.body.insuranceDataUrl, 'vehicle-insurance');
+            }
+        }
         const membership = await createMembership(identity, { app, role }, {
             status: 'pending',
             metadata: {
@@ -112,17 +131,75 @@ router.get('/applications', authMiddleware, superadminMiddleware, async (req, re
         .populate('userId', '-password')
         .sort({ createdAt: -1 })
         .lean();
-    res.json(memberships.map(item => ({
-        ...membershipSummary(item),
-        user: item.userId ? {
-            id: String(item.userId._id),
-            name: item.userId.name,
-            email: item.userId.email,
-            phoneNumber: item.userId.phoneNumber
-        } : null,
-        createdAt: item.createdAt,
-        updatedAt: item.updatedAt
-    })));
+    const vehicleMemberships = memberships.filter(item => item.app === 'vehicle');
+    const [vehicleProfiles, registeredCars] = await Promise.all([
+        VehiclePartnerProfile.find({
+            membershipId: { $in: vehicleMemberships.map(item => item._id) }
+        }).lean(),
+        Car.find({
+            partnerId: {
+                $in: vehicleMemberships
+                    .map(item => item.userId?._id ? String(item.userId._id) : null)
+                    .filter(Boolean)
+            }
+        }).sort({ createdAt: -1 }).lean()
+    ]);
+    const profileByMembership = new Map(
+        vehicleProfiles.map(profile => [String(profile.membershipId), profile])
+    );
+    const carsByPartner = registeredCars.reduce((groups, car) => {
+        const key = String(car.partnerId);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push({
+            id: String(car._id),
+            name: car.name,
+            type: car.type,
+            vehicleNumber: car.vehicleNumber || '',
+            capacity: car.capacity || '',
+            features: car.features || '',
+            location: car.location || '',
+            retailPrice: car.retailPrice ?? car.price ?? 0,
+            image: car.image || '',
+            images: car.images || [],
+            isApproved: car.isApproved === true,
+            available: car.available !== false,
+            createdAt: car.createdAt
+        });
+        return groups;
+    }, new Map());
+
+    res.json(memberships.map(item => {
+        const userId = item.userId?._id ? String(item.userId._id) : null;
+        const profile = profileByMembership.get(String(item._id));
+        const vehicleApplication = item.app === 'vehicle' ? {
+            profile: profile ? {
+                businessName: profile.businessName || '',
+                businessAddress: profile.businessAddress || '',
+                city: profile.city || '',
+                vehicle: profile.vehicle || {},
+                documents: {
+                    identity: profile.identityDocumentUrl || '',
+                    driversLicense: profile.licenseDocumentUrl || '',
+                    vehicleRegistration: profile.vehicleRegistrationDocumentUrl || '',
+                    roadworthiness: profile.roadworthinessDocumentUrl || '',
+                    insurance: profile.insuranceDocumentUrl || ''
+                }
+            } : null,
+            cars: userId ? carsByPartner.get(userId) || [] : []
+        } : {};
+        return {
+            ...membershipSummary(item),
+            user: item.userId ? {
+                id: userId,
+                name: item.userId.name,
+                email: item.userId.email,
+                phoneNumber: item.userId.phoneNumber
+            } : null,
+            ...vehicleApplication,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt
+        };
+    }));
 });
 
 router.put('/:membershipId/status', authMiddleware, superadminMiddleware, async (req, res) => {
@@ -136,6 +213,9 @@ router.put('/:membershipId/status', authMiddleware, superadminMiddleware, async 
     if (status === 'suspended') updates.suspendedAt = new Date();
     const membership = await AppMembership.findByIdAndUpdate(req.params.membershipId, { $set: updates }, { new: true });
     if (!membership) return res.status(404).json({ message: 'Membership not found.' });
+    if (status === 'approved' && membership.app === 'vehicle') {
+        await User.findByIdAndUpdate(membership.userId, { $set: { isApproved: true } });
+    }
     const user = await User.findById(membership.userId).select('-password').lean();
     res.json({ membership: membershipSummary(membership), user: user ? publicUser(user, membership) : null });
 });

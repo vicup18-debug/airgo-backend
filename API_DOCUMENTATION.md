@@ -112,7 +112,7 @@ Vehicle and property memberships can be `pending`, `approved`, `rejected`, or `s
 | `GET` | `/api/access` | Authenticated | Lists all app memberships for the current identity. |
 | `GET` | `/api/access/session/:app` | Authenticated | Validates current access and returns the effective role for an app. |
 | `POST` | `/api/access/enroll` | Authenticated | Adds a vehicle or property application to an existing identity. Professional memberships start pending. |
-| `GET` | `/api/access/applications` | Superadmin | Lists vehicle and property access applications. |
+| `GET` | `/api/access/applications` | Superadmin | Lists applications, including vehicle verification documents, registered cars, and car photos. |
 | `PUT` | `/api/access/:membershipId/status` | Superadmin | Approves, rejects, or suspends one membership without disabling the user's other apps. |
 
 Enrollment requires an authenticated token. Knowing an existing email address is never enough to attach a new role.
@@ -135,13 +135,14 @@ Enrollment requires an authenticated token. Knowing an existing email address is
 
 The vehicle app routes the driver to `pickupCoords` before the trip starts, then routes from the driver’s current location to `dropoffCoords` after start. Both points are copied from a ride request into its booking. Legacy bookings without `dropoffCoords` cannot show post-start directions; create a new request with destination coordinates. The ride simulation script accepts `--to-lat` and `--to-lon` for this purpose.
 
-Used for real-time ride hailing where passengers input pickup/dropoff points and nearby drivers bid fares:
+Used for real-time ride hailing and package delivery dispatch where clients input pickup/drop-off points and nearby drivers bid fares. Delivery requests set `requestType: delivery` and include `deliveryDetails` with package size, fragile flag, description, recipient contact, and payer:
 
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `POST` | `/api/ride-requests` | Client / Auth | Initiates a ride request. Send `pickupCoords` and `dropoffCoords` as GeoJSON Points (`coordinates: [longitude, latitude]`) for driver navigation. Calculates **Haversine 5.0km distance** from pickup coordinates, alerts nearby active drivers via WebSocket room and background FCM push notifications. |
 | `GET` | `/api/ride-requests/available` | Driver / Admin | Retrieves pending ride requests within a strict **5km radius** of the driver's current GPS location. |
 | `GET` | `/api/ride-requests/user/:userId` | Client / Admin | Retrieves all active pending ride requests created by the passenger. |
+| `GET` | `/api/ride-requests/:id` | Owner / Driver / Admin | Retrieves one request and its current driver offers for live polling. |
 | `POST` | `/api/ride-requests/:id/driver-offers` | Driver / Admin | Driver submits a fare bid and vehicle details on a pending ride request. Wakes client device with push notification and updates WebSocket room. |
 | `POST` | `/api/ride-requests/:id/accept` | Driver / Admin | Driver directly accepts the client's requested price. Creates an active `Accepted` booking; the driver can proceed immediately and payment is due after completion. |
 | `PUT` | `/api/ride-requests/:id/select-driver` | Client / Admin | Passenger accepts a driver's bid or submits a counter-fare. Converts request into an active `Booking` and dispatches notifications. |
