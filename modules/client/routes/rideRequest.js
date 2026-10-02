@@ -441,9 +441,10 @@ router.post('/:id/driver-offers', async (req, res) => {
                 const rawPrice = parseInt(String(sanitizedFare).replace(/[^0-9]/g, ''), 10);
                 await sendPushNotification(
                     rideRequest.userId,
-                    '🚗 New Driver Bid Received!',
-                    `A driver offered ₦${rawPrice.toLocaleString()} for your ride. Open the app to review.`,
-                    { bookingId: rideRequest._id.toString(), type: 'new_driver_bid', click_action: '/dashboard' }
+                    rideRequest.requestType === 'delivery' ? '📦 New Rider Bid Received!' : '🚗 New Driver Bid Received!',
+                    `A ${rideRequest.requestType === 'delivery' ? 'rider' : 'driver'} offered ₦${rawPrice.toLocaleString()}. Open the app to review.`,
+                    { bookingId: rideRequest._id.toString(), requestType: rideRequest.requestType,
+                        type: 'new_driver_bid', channelId: rideRequest.requestType === 'delivery' ? 'deliveries' : 'rides' }
                 );
             } catch (e) { console.error('FCM bid push error:', e.message); }
         });

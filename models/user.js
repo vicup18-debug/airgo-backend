@@ -90,6 +90,13 @@ const userSchema = new mongoose.Schema({
     fcmToken: {
         type: String
     },
+    pushTokens: [{
+        token: { type: String, required: true },
+        provider: { type: String, enum: ['expo', 'fcm', 'apns'], required: true },
+        platform: { type: String, enum: ['android', 'ios'], required: true },
+        app: { type: String, enum: ['client', 'vehicle', 'property'], required: true },
+        updatedAt: { type: Date, default: Date.now }
+    }],
     notificationPreferences: {
         rideRequests: { type: Boolean, default: true },
         tripUpdates: { type: Boolean, default: true },

@@ -4,6 +4,53 @@ const router = express.Router();
 const User = require('../../models/user');
 const { authMiddleware, superadminMiddleware } = require('../../middleware/auth');
 
+const PUSH_APPS = new Set(['client', 'vehicle', 'property']);
+const PUSH_PLATFORMS = new Set(['android', 'ios']);
+const PUSH_PROVIDERS = new Set(['expo', 'fcm', 'apns']);
+
+function validPushToken(token, provider) {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 4096) return false;
+    if (provider === 'expo') return /^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(token);
+    return !/[\s<>]/.test(token);
+}
+
+router.post('/push-tokens', authMiddleware, async (req, res) => {
+    try {
+        const token = typeof req.body.token === 'string' ? req.body.token.trim() : '';
+        const provider = req.body.provider || 'expo';
+        const platform = req.body.platform;
+        const app = req.body.app || 'client';
+        if (!PUSH_PROVIDERS.has(provider) || !PUSH_PLATFORMS.has(platform) || !PUSH_APPS.has(app) ||
+            !validPushToken(token, provider)) {
+            return res.status(400).json({ error: 'A valid push token, provider, platform, and app are required.' });
+        }
+
+        // A device token must belong to only one signed-in account at a time.
+        await User.updateMany({ 'pushTokens.token': token }, { $pull: { pushTokens: { token } } });
+        const user = await User.findByIdAndUpdate(req.user._id, {
+            $push: { pushTokens: { $each: [{ token, provider, platform, app, updatedAt: new Date() }], $slice: -10 } }
+        }, { new: true, select: '_id' });
+        if (!user) return res.status(404).json({ error: 'User not found.' });
+        res.status(200).json({ message: 'Push token registered successfully.' });
+    } catch (error) {
+        console.error('Push token registration error:', error);
+        res.status(500).json({ error: 'Server error registering push token.' });
+    }
+});
+
+router.delete('/push-tokens', authMiddleware, async (req, res) => {
+    try {
+        const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+        const app = typeof req.query.app === 'string' ? req.query.app : 'client';
+        const condition = token ? { token } : { app };
+        await User.findByIdAndUpdate(req.user._id, { $pull: { pushTokens: condition } });
+        res.status(200).json({ message: 'Push token removed successfully.' });
+    } catch (error) {
+        console.error('Push token removal error:', error);
+        res.status(500).json({ error: 'Server error removing push token.' });
+    }
+});
+
 /**
  * PUT /api/user/fcm-token
  *

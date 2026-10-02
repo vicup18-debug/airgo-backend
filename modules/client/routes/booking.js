@@ -96,7 +96,8 @@ const broadcastBookingUpdate = (req, booking) => {
                         booking.userId,
                         '❌ Booking Cancelled',
                         `Your booking for ${booking.itemName} has been cancelled.`,
-                        { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/dashboard' }
+                        { bookingId: booking._id.toString(), itemType: booking.itemType,
+                            type: 'booking_cancelled', click_action: '/dashboard' }
                     );
                     // Notify driver if assigned
                     if (booking.driverId) {
@@ -107,6 +108,28 @@ const broadcastBookingUpdate = (req, booking) => {
                             { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/driver' }
                         );
                     }
+                } else if (status === 'Confirmed') {
+                    await sendPushNotification(
+                        booking.userId,
+                        '✅ Booking Confirmed',
+                        `${booking.itemName} has confirmed your booking.`,
+                        { bookingId: booking._id.toString(), itemType: booking.itemType,
+                            type: 'booking_confirmed', channelId: 'bookings' }
+                    );
+                } else if (status === 'Trip Start Pending') {
+                    await sendPushNotification(
+                        booking.userId,
+                        '🚗 Driver Is Ready to Start',
+                        `Confirm when your trip for ${booking.itemName} begins.`,
+                        { bookingId: booking._id.toString(), type: 'trip_start_pending', channelId: 'rides' }
+                    );
+                } else if (status === 'Trip End Pending') {
+                    await sendPushNotification(
+                        booking.userId,
+                        '🏁 Confirm Trip Completion',
+                        `Your driver marked the trip for ${booking.itemName} as complete.`,
+                        { bookingId: booking._id.toString(), type: 'trip_end_pending', channelId: 'rides' }
+                    );
                 } else if (status === 'Paid - Escrow Secured' || status === 'Paid') {
                     // Payment confirmed — notify driver to prepare for pickup
                     if (booking.driverId) {
@@ -858,7 +881,8 @@ const confirmBookingPayment = async (bookingId, reference) => {
                     postTripPayment
                         ? `₦${priceNum.toLocaleString()} payment received for your completed ride.`
                         : `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
-                    { bookingId: booking._id.toString(), type: 'payment_confirmed', click_action: '/dashboard' }
+                    { bookingId: booking._id.toString(), itemType: booking.itemType,
+                        type: 'payment_confirmed', channelId: booking.itemType === 'hotel' ? 'bookings' : 'rides' }
                 );
                 // Notify driver — funds in escrow
                 if (booking.driverId) {
@@ -1853,6 +1877,12 @@ router.put('/:id/arrived', async (req, res) => {
             booking.driverArrivedAt = new Date();
             await booking.save();
             broadcastBookingUpdate(req, booking);
+            setImmediate(() => sendPushNotification(
+                booking.userId,
+                '📍 Your Driver Has Arrived',
+                `Your driver is waiting for you for ${booking.itemName}.`,
+                { bookingId: booking._id.toString(), type: 'driver_arrived', channelId: 'rides' }
+            ));
         }
         res.json({ message: 'Driver arrival recorded.', driverArrivedAt: booking.driverArrivedAt, booking });
     } catch (error) {
