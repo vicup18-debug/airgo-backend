@@ -325,6 +325,9 @@ router.post('/resend-verification', async (req, res) => {
 });
 
 // 🟢 LOGIN AN EXISTING USER
+const PARTNER_ROLES = ['partner', 'driver'];
+const PARTNER_ACCOUNT_MESSAGE = 'This is a partner account. Please sign in with the Airgo partner app, or use a different email for customer bookings.';
+
 router.post('/login', async (req, res) => {
     try {
         const { email, password, app } = req.body;
@@ -370,6 +373,11 @@ router.post('/login', async (req, res) => {
 
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && !user.isEmailVerified && user.role !== 'admin') {
             return res.status(403).json({ message: "Please verify your email address before logging in." });
+        }
+
+        // Partner and driver accounts belong in the partner apps, not the customer app.
+        if (requestedApp === 'client' && PARTNER_ROLES.includes(user.role)) {
+            return res.status(403).json({ code: 'PARTNER_ACCOUNT', message: PARTNER_ACCOUNT_MESSAGE });
         }
 
         let membership = null;
@@ -877,7 +885,7 @@ router.post('/reset-password', async (req, res) => {
 
 router.post('/google', async (req, res) => {
     try {
-        const { credential } = req.body;
+        const { credential, app } = req.body;
         const ticket = await googleClient.verifyIdToken({
             idToken: credential,
             audience: process.env.GOOGLE_CLIENT_ID,
@@ -889,6 +897,9 @@ router.post('/google', async (req, res) => {
         let user = await User.findOne({ email });
         let isLinked = false;
         
+        if (user && normalizeApp(app) === 'client' && PARTNER_ROLES.includes(user.role)) {
+            return res.status(403).json({ code: 'PARTNER_ACCOUNT', message: PARTNER_ACCOUNT_MESSAGE });
+        }
         if (user) {
             isLinked = true;
             user.isEmailVerified = true;
