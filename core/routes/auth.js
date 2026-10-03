@@ -21,6 +21,7 @@ const {
     roleForRegistration
 } = require('../../services/appAccess');
 const { saveRegistrationDocument } = require('../../utils/registrationDocuments');
+const { storeFile, uniqueName } = require('../../utils/fileStorage');
 
 const { getJwtSecret } = require('../../utils/jwtSecret');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -228,14 +229,14 @@ router.post('/register', async (req, res) => {
 
         let persistedIdDocumentUrl = idDocumentUrl || '';
         let persistedDriversLicenseUrl = driversLicenseUrl || '';
-        if (idDocumentDataUrl) persistedIdDocumentUrl = saveRegistrationDocument(idDocumentDataUrl, 'vehicle-id');
-        if (driversLicenseDataUrl) persistedDriversLicenseUrl = saveRegistrationDocument(driversLicenseDataUrl, 'vehicle-license');
+        if (idDocumentDataUrl) persistedIdDocumentUrl = await saveRegistrationDocument(idDocumentDataUrl, 'vehicle-id');
+        if (driversLicenseDataUrl) persistedDriversLicenseUrl = await saveRegistrationDocument(driversLicenseDataUrl, 'vehicle-license');
         const vehicleRegistrationDocumentUrl = vehicleRegistrationDataUrl
-            ? saveRegistrationDocument(vehicleRegistrationDataUrl, 'vehicle-registration') : '';
+            ? await saveRegistrationDocument(vehicleRegistrationDataUrl, 'vehicle-registration') : '';
         const roadworthinessDocumentUrl = roadworthinessDataUrl
-            ? saveRegistrationDocument(roadworthinessDataUrl, 'vehicle-roadworthiness') : '';
+            ? await saveRegistrationDocument(roadworthinessDataUrl, 'vehicle-roadworthiness') : '';
         const insuranceDocumentUrl = insuranceDataUrl
-            ? saveRegistrationDocument(insuranceDataUrl, 'vehicle-insurance') : '';
+            ? await saveRegistrationDocument(insuranceDataUrl, 'vehicle-insurance') : '';
 
         // 🟢 FIXED: Added the missing fields to be saved in MongoDB
         const verificationToken = createVerificationToken(app);
@@ -553,8 +554,8 @@ router.post('/partner-register', async (req, res) => {
             });
         }
 
-        const idDocumentUrl = saveRegistrationDocument(idDocumentDataUrl, 'partner-id');
-        const cacCertificateUrl = saveRegistrationDocument(cacCertificateDataUrl, 'partner-cac');
+        const idDocumentUrl = await saveRegistrationDocument(idDocumentDataUrl, 'partner-id');
+        const cacCertificateUrl = await saveRegistrationDocument(cacCertificateDataUrl, 'partner-cac');
         const verificationToken = createVerificationToken('hotel-partner');
         const applicationStatusToken = crypto.randomBytes(24).toString('hex');
         const user = await User.create({
@@ -1040,6 +1041,14 @@ router.put('/profile/:id', authMiddleware, accountOwnerOrAdminMiddleware, async 
             if (!emailRegex.test(normalizedEmail)) {
                 return res.status(400).json({ message: "Invalid email format." });
             }
+            // Only admins may change a sign-in email here; otherwise anyone holding a
+            // session could move an account to an address they control without verifying it.
+            if (normalizedEmail !== user.email) {
+                const requester = await User.findById(req.user?.userId).select('role').lean();
+                if (!['admin', 'superadmin'].includes(requester?.role)) {
+                    return res.status(400).json({ message: 'To change your sign-in email, please contact support.' });
+                }
+            }
             // Check if email is being updated and is already in use by another user
             if (normalizedEmail !== user.email) {
                 const existingUser = await User.findOne({ email: normalizedEmail });
@@ -1075,15 +1084,8 @@ router.put('/profile/:id', authMiddleware, accountOwnerOrAdminMiddleware, async 
             if (matches && matches.length === 3) {
                 const extension = matches[1] === 'jpeg' ? 'jpg' : matches[1];
                 const imageBuffer = Buffer.from(matches[2], 'base64');
-                const fileName = `profile-${user._id}-${Date.now()}.${extension}`;
-                const uploadDir = path.join(__dirname, '../public/images');
-                
-                if (!fs.existsSync(uploadDir)) {
-                    fs.mkdirSync(uploadDir, { recursive: true });
-                }
-                
-                fs.writeFileSync(path.join(uploadDir, fileName), imageBuffer);
-                user.profileImageUrl = `/images/${fileName}`;
+                const mimeType = `image/${matches[1]}`;
+                user.profileImageUrl = await storeFile(imageBuffer, mimeType, uniqueName(`profile-${user._id}`), 'profiles');
             }
         }
 

@@ -85,24 +85,24 @@ router.post('/enroll', authMiddleware, async (req, res) => {
 
         const enrollmentBody = { ...req.body };
         if (app === 'property') {
-            enrollmentBody.idDocumentUrl = saveRegistrationDocument(req.body.idDocumentDataUrl, 'partner-id');
-            enrollmentBody.cacCertificateUrl = saveRegistrationDocument(req.body.cacCertificateDataUrl, 'partner-cac');
+            enrollmentBody.idDocumentUrl = await saveRegistrationDocument(req.body.idDocumentDataUrl, 'partner-id');
+            enrollmentBody.cacCertificateUrl = await saveRegistrationDocument(req.body.cacCertificateDataUrl, 'partner-cac');
         }
         if (app === 'vehicle') {
             if (req.body.idDocumentDataUrl) {
-                enrollmentBody.idDocumentUrl = saveRegistrationDocument(req.body.idDocumentDataUrl, 'vehicle-id');
+                enrollmentBody.idDocumentUrl = await saveRegistrationDocument(req.body.idDocumentDataUrl, 'vehicle-id');
             }
             if (req.body.driversLicenseDataUrl) {
-                enrollmentBody.driversLicenseUrl = saveRegistrationDocument(req.body.driversLicenseDataUrl, 'vehicle-license');
+                enrollmentBody.driversLicenseUrl = await saveRegistrationDocument(req.body.driversLicenseDataUrl, 'vehicle-license');
             }
             if (req.body.vehicleRegistrationDataUrl) {
-                enrollmentBody.vehicleRegistrationDocumentUrl = saveRegistrationDocument(req.body.vehicleRegistrationDataUrl, 'vehicle-registration');
+                enrollmentBody.vehicleRegistrationDocumentUrl = await saveRegistrationDocument(req.body.vehicleRegistrationDataUrl, 'vehicle-registration');
             }
             if (req.body.roadworthinessDataUrl) {
-                enrollmentBody.roadworthinessDocumentUrl = saveRegistrationDocument(req.body.roadworthinessDataUrl, 'vehicle-roadworthiness');
+                enrollmentBody.roadworthinessDocumentUrl = await saveRegistrationDocument(req.body.roadworthinessDataUrl, 'vehicle-roadworthiness');
             }
             if (req.body.insuranceDataUrl) {
-                enrollmentBody.insuranceDocumentUrl = saveRegistrationDocument(req.body.insuranceDataUrl, 'vehicle-insurance');
+                enrollmentBody.insuranceDocumentUrl = await saveRegistrationDocument(req.body.insuranceDataUrl, 'vehicle-insurance');
             }
         }
         const membership = await createMembership(identity, { app, role }, {

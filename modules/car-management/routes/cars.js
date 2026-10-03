@@ -87,7 +87,7 @@ router.get('/mine', authMiddleware, vehicleManagerAccess, async (req, res) => {
 
 router.post('/uploads', authMiddleware, vehicleManagerAccess, async (req, res) => {
     try {
-        const url = saveRegistrationDocument(req.body.dataUrl, `vehicle-${req.user._id}`);
+        const url = await saveRegistrationDocument(req.body.dataUrl, `vehicle-${req.user._id}`);
         res.status(201).json({ url });
     } catch (error) {
         res.status(400).json({ message: error.message });
