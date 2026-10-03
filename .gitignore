@@ -1,2 +1,6 @@
 node_modules
 .env
+
+# Files people upload (ID cards, CAC, licences, profile photos) must never be committed.
+public/uploads/
+public/images/profile-*

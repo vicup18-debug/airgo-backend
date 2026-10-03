@@ -1,3 +1,4 @@
+const { storeFile, uniqueName } = require('../../../utils/fileStorage');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -76,23 +77,18 @@ function propertyJson(hotel, rooms = []) {
     };
 }
 
-function saveDataUrl(dataUrl, prefix = 'partner') {
+async function saveDataUrl(dataUrl, prefix = 'partner') {
     if (typeof dataUrl !== 'string') throw new Error('A file is required.');
     const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
     if (!match) throw new Error('Only JPEG, PNG, WebP, or PDF files are supported.');
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.length > 8 * 1024 * 1024) throw new Error('Files must be 8 MB or smaller.');
-    const extension = match[1] === 'application/pdf' ? 'pdf' : match[1].split('/')[1].replace('jpeg', 'jpg');
-    const directory = path.join(__dirname, '../../../public/uploads');
-    fs.mkdirSync(directory, { recursive: true });
-    const fileName = `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}.${extension}`;
-    fs.writeFileSync(path.join(directory, fileName), buffer);
-    return `/uploads/${fileName}`;
+    return storeFile(buffer, match[1], uniqueName(prefix), 'listings');
 }
 
-router.post('/uploads', (req, res) => {
+router.post('/uploads', async (req, res) => {
     try {
-        const url = saveDataUrl(req.body.dataUrl, `partner-${req.user._id}`);
+        const url = await saveDataUrl(req.body.dataUrl, `partner-${req.user._id}`);
         res.status(201).json({ url });
     } catch (error) {
         res.status(400).json({ message: error.message });
