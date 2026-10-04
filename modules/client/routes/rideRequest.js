@@ -41,6 +41,11 @@ async function getAuthUser(req) {
     }
 }
 
+// Drivers see passenger rides; dispatch riders see package deliveries. Never both.
+const requestTypeFor = (user) => (user && (user.membershipRole === 'dispatcher' || (!user.membershipRole && user.partnerType === 'shuttle')) ? 'delivery' : 'ride');
+const requestTypeMatches = (user, rideRequest) =>
+    !user || user.role === 'admin' || requestTypeFor(user) === (rideRequest.requestType === 'delivery' ? 'delivery' : 'ride');
+
 // 🌍 Pure Mathematical Haversine Distance Calculator (km)
 function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
     const lat1Num = parseFloat(lat1);
@@ -161,12 +166,17 @@ router.post('/', async (req, res) => {
         if (parsedPickupCoords && Array.isArray(parsedPickupCoords.coordinates) && parsedPickupCoords.coordinates.length === 2) {
             const [pickupLon, pickupLat] = parsedPickupCoords.coordinates;
             try {
-                const membershipDriverIds = await AppMembership.distinct('userId', {
-                    app: 'vehicle', role: { $in: ['driver', 'dispatcher'] }, status: 'approved'
-                });
+                // Rides go to drivers, deliveries to dispatch riders.
+                const isDelivery = requestType === 'delivery';
+                const [membershipDriverIds, dispatcherIds] = await Promise.all([
+                    AppMembership.distinct('userId', { app: 'vehicle', role: isDelivery ? 'dispatcher' : 'driver', status: 'approved' }),
+                    isDelivery ? Promise.resolve([]) : AppMembership.distinct('userId', { app: 'vehicle', role: 'dispatcher', status: 'approved' })
+                ]);
+                const audience = isDelivery
+                    ? [{ _id: { $in: membershipDriverIds } }]
+                    : [{ role: 'driver', isApproved: { $ne: false }, _id: { $nin: dispatcherIds } }, { _id: { $in: membershipDriverIds } }];
                 const allDrivers = await User.find({
-                    isActive: { $ne: false }, isDeleted: { $ne: true },
-                    $or: [{ role: 'driver', isApproved: { $ne: false } }, { _id: { $in: membershipDriverIds } }]
+                    isActive: { $ne: false }, isDeleted: { $ne: true }, $or: audience
                 });
 
                 // Strictly filter only drivers located <= 5.0 km from the client
@@ -270,6 +280,9 @@ router.get('/available', async (req, res) => {
         }
 
         const query = { status: 'pending' };
+        if (user.role !== 'admin') {
+            query.requestType = requestTypeFor(user) === 'delivery' ? 'delivery' : { $ne: 'delivery' };
+        }
         const requests = await RideRequest.find(query).sort({ createdAt: -1 });
 
         // If requester is a driver, enforce STRICT 5.0 km radius based on driver's live GPS coordinates
@@ -398,6 +411,12 @@ router.post('/:id/driver-offers', async (req, res) => {
             return res.status(400).json({ message: "Bids can only be submitted for pending ride requests." });
         }
 
+        if (!requestTypeMatches(authUser, rideRequest)) {
+            return res.status(403).json({ message: rideRequest.requestType === 'delivery'
+                ? 'Package deliveries are handled by dispatch riders.'
+                : 'Passenger rides are handled by drivers.' });
+        }
+
         const driverId = authUser._id.toString();
         const driverBlockReason = await getDriverBidBlockReason(driverId, {
             excludeRideRequestId: rideRequest._id.toString()
@@ -514,6 +533,12 @@ router.post('/:id/accept', async (req, res) => {
 
         if (rideRequest.status !== 'pending') {
             return res.status(400).json({ message: "Ride request has already been claimed or cancelled." });
+        }
+
+        if (!requestTypeMatches(authUser, rideRequest)) {
+            return res.status(403).json({ message: rideRequest.requestType === 'delivery'
+                ? 'Package deliveries are handled by dispatch riders.'
+                : 'Passenger rides are handled by drivers.' });
         }
 
         const driverId = authUser._id.toString();

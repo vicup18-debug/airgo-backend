@@ -7,16 +7,18 @@ const wallet = require('../utils/driverWallet');
 test('top-up amounts must be whole naira within the allowed range', () => {
     assert.equal(wallet.topUpAmount(5000), 5000);
     assert.equal(wallet.topUpAmount('2000'), 2000);
-    assert.equal(wallet.topUpAmount(50), null);
-    assert.equal(wallet.topUpAmount(150.5), null);
+    assert.equal(wallet.topUpAmount(1000), 1000);
+    assert.equal(wallet.topUpAmount(300), null);
+    assert.equal(wallet.topUpAmount(1500.5), null);
     assert.equal(wallet.topUpAmount(2000000), null);
     assert.equal(wallet.topUpAmount('abc'), null);
 });
 
-test('drivers need the minimum wallet balance to go online', () => {
+test('drivers go offline once the wallet gets down to ₦300', () => {
     assert.equal(wallet.MIN_ONLINE_BALANCE, 300);
-    assert.equal(wallet.canGoOnline({ driverWalletBalance: 299 }), false);
-    assert.equal(wallet.canGoOnline({ driverWalletBalance: 300 }), true);
+    assert.equal(wallet.MIN_TOP_UP, 1000);
+    assert.equal(wallet.canGoOnline({ driverWalletBalance: 300 }), false);
+    assert.equal(wallet.canGoOnline({ driverWalletBalance: 301 }), true);
     assert.equal(wallet.canGoOnline({}), false);
 });
 
@@ -32,8 +34,8 @@ test('availability changes keep online minutes for the day', () => {
 });
 
 test('a successful top-up is credited once and puts the driver online', async (t) => {
-    const transaction = { _id: 't1', driverId: 'd1', amount: 500, status: 'pending', reference: 'AGD-1', save: async () => {} };
-    const driver = { _id: 'd1', driverWalletBalance: 500, isOnline: false, save: async () => {} };
+    const transaction = { _id: 't1', driverId: 'd1', amount: 1000, status: 'pending', reference: 'AGD-1', save: async () => {} };
+    const driver = { _id: 'd1', driverWalletBalance: 1000, isOnline: false, save: async () => {} };
     let claims = 0;
     t.mock.method(DriverWalletTransaction, 'findOne', async () => transaction);
     t.mock.method(DriverWalletTransaction, 'findOneAndUpdate', async () => {
@@ -45,11 +47,11 @@ test('a successful top-up is credited once and puts the driver online', async (t
     t.mock.method(User, 'findByIdAndUpdate', async () => driver);
 
     assert.deepEqual((await wallet.creditTopUp('AGD-1', 40000)).reason, 'amount_mismatch');
-    const first = await wallet.creditTopUp('AGD-1', 50000);
+    const first = await wallet.creditTopUp('AGD-1', 100000);
     assert.equal(first.credited, true);
-    assert.equal(first.balance, 500);
+    assert.equal(first.balance, 1000);
     assert.equal(driver.isOnline, true);
-    const again = await wallet.creditTopUp('AGD-1', 50000);
+    const again = await wallet.creditTopUp('AGD-1', 100000);
     assert.equal(again.credited, false);
     assert.equal(again.reason, 'already_credited');
 });
@@ -58,8 +60,9 @@ test('commission is 11% of the fare and gates bids on the wallet balance', () =>
     assert.equal(wallet.commissionFor(4500), 495);
     assert.equal(wallet.fareOf({ totalPrice: '3,000' }), 3000);
     assert.equal(wallet.walletBlockReason({ driverWalletBalance: 1000 }, 4500), null);
-    assert.match(wallet.walletBlockReason({ driverWalletBalance: 200 }, 1000), /at least ₦100/);
-    assert.match(wallet.walletBlockReason({ driverWalletBalance: 400 }, 10000), /₦700/);
+    assert.match(wallet.walletBlockReason({ driverWalletBalance: 300 }, 1000), /at least ₦1,000/);
+    assert.doesNotMatch(wallet.walletBlockReason({ driverWalletBalance: 300 }, 1000), /₦300/);
+    assert.match(wallet.walletBlockReason({ driverWalletBalance: 400 }, 20000), /at least ₦1,800/);
 });
 
 test('accepted rides are charged once and refunded once when cancelled', async (t) => {
