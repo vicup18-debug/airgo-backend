@@ -41,13 +41,20 @@ async function storeFile(buffer, mimeType, name, folder) {
             signature: cloudinarySignature(params, config.apiSecret),
             file: `data:${mimeType};base64,${buffer.toString('base64')}`,
         });
-        const response = await axios.post(
-            `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/auto/upload`,
-            form.toString(),
-            { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 30000, maxBodyLength: Infinity },
-        );
-        if (!response.data?.secure_url) throw new Error('The file could not be stored. Please try again.');
-        return response.data.secure_url;
+        try {
+            const response = await axios.post(
+                `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/auto/upload`,
+                form.toString(),
+                { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 30000, maxBodyLength: Infinity },
+            );
+            if (response.data?.secure_url) return response.data.secure_url;
+            console.error('Cloudinary upload returned no URL; saving the file on the server instead.');
+        } catch (error) {
+            // Never block a sign-up or listing because file storage is misconfigured: log the exact
+            // Cloudinary reason (e.g. "Invalid Signature", "Unknown API key") and keep the file locally.
+            const reason = error.response?.data?.error?.message || error.message;
+            console.error(`Cloudinary upload failed (${error.response?.status || 'no response'}): ${reason}. Saving the file on the server instead.`);
+        }
     }
     const extension = mimeType === 'application/pdf' ? 'pdf' : mimeType.split('/')[1].replace('jpeg', 'jpg');
     const directory = path.join(__dirname, '../public/uploads');

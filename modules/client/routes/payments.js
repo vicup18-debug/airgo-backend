@@ -4,6 +4,7 @@ const axios = require('axios');
 const router = express.Router();
 const Booking = require('../../../models/booking');
 const { bookingAccess } = require('../../../utils/bookingAccess');
+const { isWalletRide } = require('../../../utils/driverWallet');
 
 // Paystack says these attempts can no longer complete, so a new checkout may be opened.
 const RETRYABLE_PAYSTACK_STATUSES = ['failed', 'abandoned', 'reversed', 'not_found'];
@@ -35,6 +36,10 @@ router.post('/initialize', async (req, res) => {
         const access = await bookingAccess(req, booking);
         if (!access) return res.status(403).json({ message: 'Forbidden.' });
         const isRideHailingBooking = booking.itemType === 'car' && Boolean(booking.rideRequestId);
+        // Rides on the driver-wallet model are paid to the driver directly, not through Airgo.
+        if (isWalletRide(booking)) {
+            return res.status(409).json({ message: 'Pay your driver directly by transfer or cash.' });
+        }
         // A customer's price offer can only be paid once the owner or driver has accepted it.
         if (booking.isOffer && booking.offerStatus !== 'Accepted') {
             return res.status(409).json({ message: 'This offer has not been accepted yet.' });
