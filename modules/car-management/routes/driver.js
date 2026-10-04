@@ -122,7 +122,7 @@ router.get('/dashboard', async (req, res) => {
             wallet: { model: 'escrow-earnings', currency: 'NGN', balance: earningsAll.pending },
             driverWallet: {
                 currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
-                commissionRate: COMMISSION_RATE
+                commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP
             },
             activeTrip
         });
@@ -140,7 +140,7 @@ router.put('/availability', async (req, res) => {
         if (req.body.isOnline && !canGoOnline(driver)) {
             return res.status(402).json({
                 code: 'LOW_WALLET_BALANCE',
-                message: `Top up your wallet to at least ₦${MIN_ONLINE_BALANCE.toLocaleString('en-NG')} to go online.`,
+                message: `Your wallet balance is too low to go online. Top up at least ₦${MIN_TOP_UP.toLocaleString('en-NG')} to keep working.`,
                 balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE
             });
         }
@@ -296,7 +296,7 @@ router.post('/wallet/top-up', async (req, res) => {
     try {
         const amount = topUpAmount(req.body.amount);
         if (!amount) {
-            return res.status(400).json({ message: `Enter a whole amount between ₦${MIN_TOP_UP} and ₦${MAX_TOP_UP.toLocaleString('en-NG')}.` });
+            return res.status(400).json({ message: `The minimum top-up is ₦${MIN_TOP_UP.toLocaleString('en-NG')}. Enter a whole amount up to ₦${MAX_TOP_UP.toLocaleString('en-NG')}.` });
         }
         const method = req.body.method;
         if (method && !(method in TOP_UP_CHANNELS)) return res.status(400).json({ message: 'Unsupported payment method.' });

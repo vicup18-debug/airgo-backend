@@ -1,12 +1,13 @@
 const { dateKey, onlineMinutesToday } = require('./driverMetrics');
 
-/** Drivers can only be online (and receive ride requests) with at least this much in their wallet. */
+/** Drivers are taken offline once their wallet gets down to this amount. */
 const MIN_ONLINE_BALANCE = Number(process.env.DRIVER_MIN_ONLINE_BALANCE) || 300;
-const MIN_TOP_UP = 100;
+/** Smallest top-up a driver can make. */
+const MIN_TOP_UP = Number(process.env.DRIVER_MIN_TOP_UP) || 1000;
 const MAX_TOP_UP = 1000000;
 
 const walletBalance = (driver) => Math.max(0, Number(driver?.driverWalletBalance) || 0);
-const canGoOnline = (driver) => walletBalance(driver) >= MIN_ONLINE_BALANCE;
+const canGoOnline = (driver) => walletBalance(driver) > MIN_ONLINE_BALANCE;
 
 /** Validates a top-up amount in naira; returns the whole-naira amount or null. */
 function topUpAmount(value) {
@@ -90,10 +91,11 @@ function routeLabel(booking) {
 
 /** Why a driver may not bid on / accept a ride at this fare, or null if their wallet covers it. */
 function walletBlockReason(driver, fare) {
-    const needed = Math.max(MIN_ONLINE_BALANCE, commissionFor(fare));
     const balance = walletBalance(driver);
-    if (balance >= needed) return null;
-    return `Top up your wallet with at least ₦${(needed - balance).toLocaleString('en-NG')} to take this trip.`;
+    const commission = commissionFor(fare);
+    if (canGoOnline(driver) && balance >= commission) return null;
+    const topUp = Math.max(MIN_TOP_UP, commission - balance);
+    return `Your wallet balance is too low to take this trip. Top up at least ₦${topUp.toLocaleString('en-NG')} to keep working.`;
 }
 
 async function moveBalance(driverId, change) {
