@@ -85,6 +85,8 @@ const userSchema = new mongoose.Schema({
         default: false
     },
     onlineSince: { type: Date },
+    // Prepaid driver wallet (naira). Drivers need at least the minimum to go online.
+    driverWalletBalance: { type: Number, default: 0 },
     onlineMinutesToday: { type: Number, default: 0 },
     onlineMinutesDate: { type: String, default: '' },
     fcmToken: {

@@ -131,8 +131,12 @@ app.post('/api/payments/webhook', async (req, res) => {
                 const reference = event.data.reference;
                 const metadata = typeof event.data.metadata === 'string' ? JSON.parse(event.data.metadata) : event.data.metadata;
                 const bookingId = metadata?.bookingId;
-                
-                if (bookingId) {
+
+                if (metadata?.purpose === 'driver-wallet-topup') {
+                    const { creditTopUp } = require('./utils/driverWallet');
+                    const credited = await creditTopUp(reference, event.data.amount);
+                    console.log(`Driver wallet top up ${reference}: ${credited.credited ? 'credited' : credited.reason}.`);
+                } else if (bookingId) {
                     const target = await Booking.findById(bookingId);
                     const expected = target && Math.round(Number(String(target.totalPrice).replace(/[^0-9.-]/g, '')) * 100);
                     if (target && expected === event.data.amount &&

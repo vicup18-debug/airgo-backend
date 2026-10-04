@@ -9,6 +9,15 @@ const Message = require('../../../models/message');
 const Rating = require('../../../models/rating');
 const { authMiddleware, requireAppAccess } = require('../../../middleware/auth');
 const { periodStart, dateKey, onlineMinutesToday, payoutSummary, parseLimit } = require('../../../utils/driverMetrics');
+const crypto = require('crypto');
+const axios = require('axios');
+const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
+const {
+    MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
+    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, fareOf, commissionFor
+} = require('../../../utils/driverWallet');
+
+const TOP_UP_CHANNELS = { 'Bank transfer': ['bank_transfer'], 'Debit card': ['card'], USSD: ['ussd'] };
 
 const COMPLETED_STATUSES = ['Completed', 'Trip Ended', 'Completed & Awaiting Disbursement', 'Completed & Disbursed', 'Paid Out'];
 const ACTIVE_STATUSES = [
@@ -44,8 +53,24 @@ async function ratingSummary(driverId) {
 async function earningsFor(driverId, start = null) {
     const query = { driverId };
     if (start) query.createdAt = { $gte: start };
-    const payments = await TripPayment.find(query).select('driverPayoutAmount payoutStatus paymentStatus createdAt').lean();
-    return payoutSummary(payments);
+    const payments = await TripPayment.find(query).select('tripId driverPayoutAmount payoutStatus paymentStatus createdAt').lean();
+    const summary = payoutSummary(payments);
+    // Rides on the wallet model are paid to the driver directly; their earnings are the fare
+    // less the commission already taken from the wallet.
+    const escrowTrips = new Set(payments.map(payment => String(payment.tripId)));
+    const from = start && start > WALLET_COMMISSION_START ? start : WALLET_COMMISSION_START;
+    const rides = await Booking.find({
+        driverId: String(driverId), itemType: 'car', rideRequestId: { $exists: true, $ne: '' },
+        status: { $in: COMPLETED_STATUSES }, createdAt: { $gte: from }
+    }).select('totalPrice commissionAmount').lean();
+    for (const ride of rides) {
+        if (escrowTrips.has(String(ride._id))) continue;
+        const fare = fareOf(ride);
+        const net = Math.max(0, fare - (Number(ride.commissionAmount) || commissionFor(fare)));
+        summary.totalEarnings += net;
+        summary.paidOut += net;
+    }
+    return summary;
 }
 
 router.get('/me', async (req, res) => {
@@ -95,6 +120,10 @@ router.get('/dashboard', async (req, res) => {
             stats: { tripsToday, earningsToday: earningsToday.totalEarnings },
             earnings: earningsAll,
             wallet: { model: 'escrow-earnings', currency: 'NGN', balance: earningsAll.pending },
+            driverWallet: {
+                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                commissionRate: COMMISSION_RATE
+            },
             activeTrip
         });
     } catch (error) {
@@ -106,18 +135,15 @@ router.put('/availability', async (req, res) => {
     try {
         if (typeof req.body.isOnline !== 'boolean') return res.status(400).json({ message: 'isOnline must be a boolean.' });
         const now = new Date();
-        const todayKey = dateKey(now);
         const driver = await User.findById(req.user._id);
         if (!driver) return res.status(404).json({ message: 'Driver not found.' });
-
-        if (driver.onlineMinutesDate !== todayKey) {
-            driver.onlineMinutesToday = 0;
-            driver.onlineMinutesDate = todayKey;
+        if (req.body.isOnline && !canGoOnline(driver)) {
+            return res.status(402).json({
+                code: 'LOW_WALLET_BALANCE',
+                message: `Top up your wallet to at least ₦${MIN_ONLINE_BALANCE.toLocaleString('en-NG')} to go online.`,
+                balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE
+            });
         }
-        if (driver.isOnline && !req.body.isOnline && driver.onlineSince) {
-            driver.onlineMinutesToday = onlineMinutesToday(driver, now);
-            driver.onlineSince = undefined;
-        } else if (!driver.isOnline && req.body.isOnline) driver.onlineSince = now;
 
         if (req.body.latitude !== undefined || req.body.longitude !== undefined) {
             const latitude = Number(req.body.latitude);
@@ -127,7 +153,7 @@ router.put('/availability', async (req, res) => {
             }
             driver.currentLocation = { type: 'Point', coordinates: [longitude, latitude] };
         }
-        driver.isOnline = req.body.isOnline;
+        applyAvailability(driver, req.body.isOnline, now);
         await driver.save();
         res.json({
             message: driver.isOnline ? 'Driver is online.' : 'Driver is offline.',
@@ -250,12 +276,95 @@ router.get('/wallet', async (req, res) => {
     try {
         const allPayments = await TripPayment.find({ driverId: req.user._id }).sort({ createdAt: -1 }).lean();
         const summary = payoutSummary(allPayments);
+        const walletTransactions = await DriverWalletTransaction.find({ driverId: req.user._id, status: { $ne: 'pending' } })
+            .sort({ createdAt: -1 }).limit(20).lean();
         res.json({
             model: 'escrow-earnings', currency: 'NGN', balance: summary.pending, summary,
-            transactions: allPayments.slice(0, 20)
+            transactions: allPayments.slice(0, 20),
+            driverWallet: {
+                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP, transactions: walletTransactions
+            }
         });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the driver wallet.', error: error.message });
+    }
+});
+
+// Starts a Paystack checkout to add money to the driver's prepaid wallet.
+router.post('/wallet/top-up', async (req, res) => {
+    try {
+        const amount = topUpAmount(req.body.amount);
+        if (!amount) {
+            return res.status(400).json({ message: `Enter a whole amount between ₦${MIN_TOP_UP} and ₦${MAX_TOP_UP.toLocaleString('en-NG')}.` });
+        }
+        const method = req.body.method;
+        if (method && !(method in TOP_UP_CHANNELS)) return res.status(400).json({ message: 'Unsupported payment method.' });
+        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+        if (!secret) return res.status(503).json({ message: 'Payments are not available right now.' });
+        if (!req.user.email) return res.status(400).json({ message: 'Add an email address to your account before topping up.' });
+
+        const reference = `AGD-${req.user._id}-${crypto.randomBytes(5).toString('hex')}`;
+        await DriverWalletTransaction.create({
+            driverId: req.user._id, type: 'topup', amount, status: 'pending', reference,
+            channel: method || '', description: 'Wallet top up'
+        });
+        const payload = {
+            email: req.user.email, amount: String(amount * 100), currency: 'NGN', reference,
+            metadata: JSON.stringify({ purpose: 'driver-wallet-topup', driverId: String(req.user._id) })
+        };
+        if (TOP_UP_CHANNELS[method]) payload.channels = TOP_UP_CHANNELS[method];
+        if (typeof req.body.callbackUrl === 'string' && /^(https?:\/\/|airgo-driver:\/\/)/i.test(req.body.callbackUrl)) {
+            payload.callback_url = req.body.callbackUrl;
+        }
+        const response = await axios.post('https://api.paystack.co/transaction/initialize', payload,
+            { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
+        const data = response.data?.data;
+        if (!response.data?.status || !data?.authorization_url || data.reference !== reference) {
+            await DriverWalletTransaction.updateOne({ reference }, { $set: { status: 'failed' } });
+            return res.status(502).json({ message: response.data?.message || 'Could not start the payment.' });
+        }
+        res.status(201).json({ reference, amount, currency: 'NGN', authorizationUrl: data.authorization_url });
+    } catch (error) {
+        res.status(502).json({ message: 'Could not start the payment.', error: error.response?.data?.message || error.message });
+    }
+});
+
+// Checks a top-up with Paystack and credits the wallet once it has succeeded.
+router.get('/wallet/top-up/:reference', async (req, res) => {
+    try {
+        const transaction = await DriverWalletTransaction.findOne({ reference: req.params.reference, driverId: req.user._id, type: 'topup' });
+        if (!transaction) return res.status(404).json({ message: 'Top up not found.' });
+        const result = (status) => User.findById(req.user._id).lean().then((driver) => res.json({
+            reference: transaction.reference, amount: transaction.amount, status,
+            balance: walletBalance(driver), isOnline: driver?.isOnline === true, minimumOnlineBalance: MIN_ONLINE_BALANCE
+        }));
+        if (transaction.status !== 'pending') return result(transaction.status);
+
+        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+        if (!secret) return res.status(503).json({ message: 'Payments are not available right now.' });
+        let data;
+        try {
+            const response = await axios.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(transaction.reference)}`,
+                { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
+            data = response.data?.data;
+        } catch (error) {
+            // Paystack answers 400/404 until the driver has actually started paying.
+            if (error.response?.status === 400 || error.response?.status === 404) return result('pending');
+            throw error;
+        }
+        if (data?.status === 'success') {
+            const credited = await creditTopUp(transaction.reference, data.amount);
+            if (credited.reason === 'amount_mismatch') return res.status(409).json({ message: 'The amount paid does not match this top up.' });
+            return result('success');
+        }
+        if (['failed', 'abandoned', 'reversed'].includes(data?.status)) {
+            await DriverWalletTransaction.updateOne({ _id: transaction._id, status: 'pending' }, { $set: { status: 'failed', completedAt: new Date() } });
+            return result('failed');
+        }
+        return result('pending');
+    } catch (error) {
+        res.status(502).json({ message: 'Could not check the payment.', error: error.response?.data?.message || error.message });
     }
 });
 

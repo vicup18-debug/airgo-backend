@@ -1,4 +1,5 @@
 const express = require('express');
+const { walletBlockReason } = require('../../../utils/driverWallet');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const User = require('../../../models/user');
@@ -404,6 +405,10 @@ router.post('/:id/driver-offers', async (req, res) => {
         if (driverBlockReason) {
             return res.status(409).json({ message: driverBlockReason });
         }
+        const walletReason = authUser.role === 'driver' ? walletBlockReason(authUser, sanitizedFare) : null;
+        if (walletReason) {
+            return res.status(402).json({ code: 'LOW_WALLET_BALANCE', message: walletReason });
+        }
         // Look up vehicle assigned to the driver
         const car = await Car.findOne({ driverId });
         const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
@@ -517,6 +522,11 @@ router.post('/:id/accept', async (req, res) => {
         });
         if (driverBlockReason) {
             return res.status(409).json({ message: driverBlockReason });
+        }
+        const acceptFare = parseInt(String(rideRequest.offeredPrice || '').replace(/[^0-9]/g, ''), 10) || 0;
+        const walletReason = authUser.role === 'driver' ? walletBlockReason(authUser, acceptFare) : null;
+        if (walletReason) {
+            return res.status(402).json({ code: 'LOW_WALLET_BALANCE', message: walletReason });
         }
 
         // Look up assigned vehicle and owner

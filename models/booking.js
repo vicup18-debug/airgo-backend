@@ -126,4 +126,14 @@ bookingSchema.pre('save', function() {
 });
 
 // Prevent overwrite errors if the server restarts
+// Drivers pay Airgo's commission from their prepaid wallet when a ride is accepted,
+// and get it back if the ride is cancelled. Never let wallet bookkeeping break a booking save.
+bookingSchema.post('save', async function (doc) {
+    try {
+        await require('../utils/driverWallet').syncRideCommission(doc);
+    } catch (error) {
+        console.error(`Driver wallet commission failed for booking ${doc._id}:`, error.message);
+    }
+});
+
 module.exports = mongoose.models.Booking || mongoose.model('Booking', bookingSchema);
