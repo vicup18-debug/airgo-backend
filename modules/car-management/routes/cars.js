@@ -122,7 +122,13 @@ async function handleDriverAssignment(body, carData, partnerId = '') {
         let driverUser = await User.findOne({ email });
         const bcrypt = require('bcryptjs');
         if (!driverUser) {
-            const password = body.driverPassword || '123456';
+            // New driver accounts need a real password from the partner; never fall back to a shared default.
+            const password = typeof body.driverPassword === 'string' ? body.driverPassword : '';
+            if (password.length < 8) {
+                const error = new Error('Set a password of at least 8 characters for the new driver.');
+                error.status = 400;
+                throw error;
+            }
             const salt = await bcrypt.genSalt(10);
             const hashedPassword = await bcrypt.hash(password, salt);
             driverUser = new User({
@@ -192,6 +198,7 @@ router.post('/', authMiddleware, vehicleManagerAccess, async (req, res) => {
 
         // Intercept driver details and create/update User profile
         await handleDriverAssignment(req.body, carData, carData.partnerId);
+        delete carData.driverPassword;
 
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -291,6 +298,7 @@ router.put('/:id', authMiddleware, vehicleManagerAccess, carOwnerOrAdmin, async 
         const updatedCar = await Car.findByIdAndUpdate(req.params.id, updates, { new: true });
         res.status(200).json({ message: "Car updated!", car: updatedCar });
     } catch (error) {
+        if (error.status === 400) return res.status(400).json({ message: error.message });
         res.status(500).json({ message: "Error updating car", error: error.message });
     }
 });
