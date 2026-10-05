@@ -112,3 +112,28 @@ test('a commission that drops the wallet below the minimum takes the driver offl
     assert.equal(driver.driverWalletBalance, 170);
     assert.equal(driver.isOnline, false);
 });
+
+test('admins can credit or debit a wallet with a reason', async (t) => {
+    const driver = { _id: 'd3', driverWalletBalance: 200, isOnline: false, save: async () => {} };
+    const created = [];
+    t.mock.method(DriverWalletTransaction, 'create', async (fields) => { const entry = { ...fields, save: async () => {} }; created.push(entry); return entry; });
+    t.mock.method(User, 'findByIdAndUpdate', async (_id, update) => { driver.driverWalletBalance += update.$inc.driverWalletBalance; return driver; });
+    const credit = await wallet.adjustBalance('d3', 1000, 'Paid by transfer, top up missing', 'ops@airgo.ng');
+    assert.equal(credit.balance, 1200);
+    assert.equal(driver.isOnline, true);
+    assert.equal(created[0].type, 'adjustment');
+    assert.equal(created[0].createdBy, 'ops@airgo.ng');
+    assert.match(created[0].description, /^Credit by Airgo/);
+    const debit = await wallet.adjustBalance('d3', -500, 'Duplicate credit', 'ops@airgo.ng');
+    assert.equal(debit.balance, 700);
+    await assert.rejects(() => wallet.adjustBalance('d3', 0, 'x', 'ops@airgo.ng'));
+});
+
+test('a top-up that includes Paystack fees is still credited', async (t) => {
+    const transaction = { _id: 't9', driverId: 'd9', amount: 1000, status: 'pending', reference: 'AGD-9', save: async () => {} };
+    t.mock.method(DriverWalletTransaction, 'findOne', async () => transaction);
+    t.mock.method(DriverWalletTransaction, 'findOneAndUpdate', async () => { transaction.status = 'success'; return transaction; });
+    t.mock.method(User, 'findByIdAndUpdate', async () => ({ _id: 'd9', driverWalletBalance: 1000, isOnline: true, save: async () => {} }));
+    const result = await wallet.creditTopUp('AGD-9', 101500);
+    assert.equal(result.credited, true);
+});

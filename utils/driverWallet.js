@@ -34,7 +34,8 @@ function applyAvailability(driver, isOnline, now = new Date()) {
 /**
  * Credits a successful Paystack top-up exactly once (status poll and webhook can both call this)
  * and puts the driver online automatically once the balance reaches the minimum.
- * paidKobo is what Paystack says was charged; it must match the amount the driver chose.
+ * paidKobo is what Paystack says was charged. It must cover the amount the driver chose; it can be
+ * higher when Paystack fees are passed on to the payer (common for bank transfers).
  */
 async function creditTopUp(reference, paidKobo) {
     const User = require('../models/user');
@@ -42,7 +43,7 @@ async function creditTopUp(reference, paidKobo) {
     const pending = await DriverWalletTransaction.findOne({ reference, type: 'topup' });
     if (!pending) return { credited: false, reason: 'not_found' };
     if (pending.status === 'success') return { credited: false, reason: 'already_credited', transaction: pending };
-    if (Math.round(pending.amount * 100) !== Number(paidKobo)) return { credited: false, reason: 'amount_mismatch' };
+    if (!(Number(paidKobo) >= Math.round(pending.amount * 100))) return { credited: false, reason: 'amount_mismatch' };
 
     const claimed = await DriverWalletTransaction.findOneAndUpdate(
         { _id: pending._id, status: 'pending' },
@@ -150,6 +151,30 @@ async function refundRideCommission(booking) {
     return entry;
 }
 
+/**
+ * Manual credit (positive amount) or debit (negative) by an Airgo admin, e.g. after a complaint.
+ * Puts the driver online automatically when a credit lifts them above the minimum.
+ */
+async function adjustBalance(driverId, amount, reason, adminEmail) {
+    const crypto = require('crypto');
+    const value = Math.round(Number(amount));
+    if (!Number.isFinite(value) || value === 0) throw new Error('Enter an amount other than zero.');
+    const entry = await recordOnce({
+        driverId, type: 'adjustment', amount: value, reference: `ADJ-${driverId}-${crypto.randomBytes(5).toString('hex')}`,
+        description: `${value > 0 ? 'Credit' : 'Debit'} by Airgo · ${String(reason || 'Manual adjustment').slice(0, 120)}`,
+        createdBy: adminEmail || ''
+    });
+    const driver = await moveBalance(driverId, value);
+    if (!driver) throw new Error('Driver not found.');
+    if (value > 0 && !driver.isOnline && canGoOnline(driver)) {
+        applyAvailability(driver, true);
+        await driver.save();
+    }
+    entry.balanceAfter = walletBalance(driver);
+    await entry.save();
+    return { entry, balance: walletBalance(driver), isOnline: driver.isOnline };
+}
+
 /** Called after every booking save: charges on acceptance, refunds on cancellation. */
 async function syncRideCommission(booking) {
     if (!isWalletRide(booking)) return null;
@@ -161,5 +186,5 @@ async function syncRideCommission(booking) {
 module.exports = {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp,
-    fareOf, commissionFor, isWalletRide, walletBlockReason, chargeRideCommission, refundRideCommission, syncRideCommission
+    fareOf, commissionFor, isWalletRide, walletBlockReason, adjustBalance, chargeRideCommission, refundRideCommission, syncRideCommission
 };
