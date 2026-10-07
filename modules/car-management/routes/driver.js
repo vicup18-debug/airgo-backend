@@ -167,7 +167,7 @@ router.get('/dashboard', async (req, res) => {
             earnings: earningsAll,
             wallet: { model: 'escrow-earnings', currency: 'NGN', balance: earningsAll.pending },
             driverWallet: {
-                currency: 'NGN', balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
                 commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP
             },
             activeTrip
@@ -331,7 +331,7 @@ router.get('/wallet', async (req, res) => {
             model: 'escrow-earnings', currency: 'NGN', balance: summary.pending, summary,
             transactions: allPayments.slice(0, 20),
             driverWallet: {
-                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                currency: 'NGN', balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE,
                 commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP, transactions: walletTransactions
             }
         });
