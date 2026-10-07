@@ -208,52 +208,29 @@ router.post('/', async (req, res) => {
             });
         }
 
-        // Broadcast FCM Push Notifications in the background ONLY to nearby drivers
-        if (messaging && nearbyDrivers.length > 0) {
-            (async () => {
-                try {
-                    // Only send FCM push to the nearby drivers found by 5km Haversine filter
-                    const tokens = nearbyDrivers
-                        .filter(d => d.notificationPreferences?.rideRequests !== false)
-                        .map(d => d.fcmToken)
-                        .filter(token => typeof token === 'string' && token.trim().length > 0);
-
-                    if (tokens.length > 0) {
-                        const payload = {
-                            notification: {
-                                title: "🚕 New Ride Request Available!",
-                                body: `From: ${savedRequest.fromAddress.split(',')[0]} ➔ ${savedRequest.toAddress.split(',')[0]}`
-                            },
-                            data: {
-                                bookingId: savedRequest._id.toString(),
-                                click_action: '/driver',
-                                type: 'ride_request'
-                            },
-                            android: {
-                                priority: 'high',
-                                notification: {
-                                    sound: 'notification.wav',
-                                    channelId: 'airgo-ride-requests'
-                                }
-                            },
-                            apns: {
-                                headers: { 'apns-priority': '10' },
-                                payload: {
-                                    aps: {
-                                        sound: 'notification.wav',
-                                        contentAvailable: true
-                                    }
-                                }
-                            },
-                            tokens: tokens
-                        };
-                        const response = await messaging.sendEachForMulticast(payload);
-                        console.log(`📡 FCM Push: Sent to ${nearbyDrivers.length} nearby drivers — ${response.successCount} delivered, ${response.failureCount} failed.`);
-                    }
-                } catch (pushErr) {
-                    console.error("❌ FCM Push Alert Error:", pushErr);
-                }
-            })();
+        // Push the request to every nearby driver (or dispatch rider) who is online and accepts
+        // ride-request alerts. sendPushNotification handles both FCM device tokens and Expo tokens,
+        // and the tokens the current apps register (pushTokens), not just the old fcmToken field.
+        if (nearbyDrivers.length > 0) {
+            const isDeliveryRequest = savedRequest.requestType === 'delivery';
+            const from = savedRequest.fromAddress.split(',')[0];
+            const to = savedRequest.toAddress.split(',')[0];
+            setImmediate(() => {
+                Promise.allSettled(nearbyDrivers
+                    .filter(driver => driver.isOnline === true)
+                    .map(driver => sendPushNotification(
+                        driver._id.toString(),
+                        isDeliveryRequest ? '📦 New delivery request' : '🚕 New ride request',
+                        `${from} ➔ ${to}${savedRequest.offeredPrice ? ` · ${savedRequest.offeredPrice}` : ''}`,
+                        {
+                            type: 'ride_request', requestType: savedRequest.requestType,
+                            bookingId: savedRequest._id.toString(), click_action: '/driver',
+                            targetApp: 'vehicle', channelId: isDeliveryRequest ? 'deliveries' : 'rides'
+                        }
+                    ))).then(results => {
+                        console.log(`📡 Push: new ${savedRequest.requestType} request sent to ${results.length} online nearby partner(s).`);
+                    });
+            });
         }
 
         res.status(201).json({

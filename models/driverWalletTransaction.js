@@ -10,6 +10,8 @@ const driverWalletTransactionSchema = new mongoose.Schema({
     channel: { type: String, default: '' },
     description: { type: String, default: '' },
     balanceAfter: { type: Number },
+    // Admin who made a manual adjustment or verified a payment by hand.
+    createdBy: { type: String, default: '' },
     completedAt: { type: Date }
 }, { timestamps: true });
 

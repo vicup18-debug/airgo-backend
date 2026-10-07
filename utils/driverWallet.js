@@ -34,7 +34,8 @@ function applyAvailability(driver, isOnline, now = new Date()) {
 /**
  * Credits a successful Paystack top-up exactly once (status poll and webhook can both call this)
  * and puts the driver online automatically once the balance reaches the minimum.
- * paidKobo is what Paystack says was charged; it must match the amount the driver chose.
+ * paidKobo is what Paystack says was charged. It must cover the amount the driver chose; it can be
+ * higher when Paystack fees are passed on to the payer (common for bank transfers).
  */
 async function creditTopUp(reference, paidKobo) {
     const User = require('../models/user');
@@ -42,10 +43,11 @@ async function creditTopUp(reference, paidKobo) {
     const pending = await DriverWalletTransaction.findOne({ reference, type: 'topup' });
     if (!pending) return { credited: false, reason: 'not_found' };
     if (pending.status === 'success') return { credited: false, reason: 'already_credited', transaction: pending };
-    if (Math.round(pending.amount * 100) !== Number(paidKobo)) return { credited: false, reason: 'amount_mismatch' };
+    if (!(Number(paidKobo) >= Math.round(pending.amount * 100))) return { credited: false, reason: 'amount_mismatch' };
 
+    // A confirmed Paystack success wins even if an earlier check marked the top-up failed.
     const claimed = await DriverWalletTransaction.findOneAndUpdate(
-        { _id: pending._id, status: 'pending' },
+        { _id: pending._id, status: { $in: ['pending', 'failed'] } },
         { $set: { status: 'success', completedAt: new Date() } },
         { new: true });
     if (!claimed) return { credited: false, reason: 'already_credited', transaction: pending };
@@ -60,6 +62,61 @@ async function creditTopUp(reference, paidKobo) {
         await driver.save();
     }
     return { credited: true, transaction: claimed, balance: walletBalance(driver), isOnline: driver.isOnline };
+}
+
+// Paystack reports "abandoned" (checkout opened, not paid yet) and "ongoing" while the driver is still
+// paying, so only these mean the payment really did not go through.
+const FAILED_PAYSTACK_STATUSES = ['failed', 'reversed'];
+
+/**
+ * Asks Paystack about one top-up and credits it if it was paid.
+ * Returns { status: 'success' | 'failed' | 'pending' | 'amount_mismatch' | 'not_found', paystackStatus?, balance? }.
+ */
+async function verifyTopUp(reference) {
+    const axios = require('axios');
+    const DriverWalletTransaction = require('../models/driverWalletTransaction');
+    const transaction = await DriverWalletTransaction.findOne({ reference, type: 'topup' });
+    if (!transaction) return { status: 'not_found' };
+    if (transaction.status === 'success') return { status: 'success' };
+    const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+    if (!secret) return { status: transaction.status };
+    let data;
+    try {
+        const response = await axios.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+            { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
+        data = response.data?.data;
+    } catch (error) {
+        // Paystack answers 400/404 until the driver has actually started paying.
+        if (error.response?.status === 400 || error.response?.status === 404) return { status: 'pending' };
+        throw error;
+    }
+    if (data?.status === 'success') {
+        const credited = await creditTopUp(reference, data.requested_amount || data.amount);
+        if (credited.reason === 'amount_mismatch') return { status: 'amount_mismatch', paystackStatus: data.status };
+        return { status: 'success', paystackStatus: data.status, balance: credited.balance };
+    }
+    if (FAILED_PAYSTACK_STATUSES.includes(data?.status)) {
+        await DriverWalletTransaction.updateOne({ _id: transaction._id, status: 'pending' }, { $set: { status: 'failed', completedAt: new Date() } });
+        return { status: 'failed', paystackStatus: data.status };
+    }
+    return { status: 'pending', paystackStatus: data?.status };
+}
+
+/** Credits any of the driver's recent top-ups that were paid but never confirmed (app closed, webhook missed). */
+async function reconcilePendingTopUps(driverId, { limit = 5, maxAgeHours = 48 } = {}) {
+    const DriverWalletTransaction = require('../models/driverWalletTransaction');
+    const since = new Date(Date.now() - maxAgeHours * 60 * 60 * 1000);
+    const pending = await DriverWalletTransaction.find({ driverId, type: 'topup', status: 'pending', createdAt: { $gte: since } })
+        .sort({ createdAt: -1 }).limit(limit).lean();
+    let credited = 0;
+    for (const transaction of pending) {
+        try {
+            if ((await verifyTopUp(transaction.reference)).status === 'success') credited += 1;
+        } catch (error) {
+            console.warn(`Could not check top up ${transaction.reference}:`, error.message);
+        }
+    }
+    return credited;
 }
 
 /** Airgo's share of each ride, taken from the driver's wallet when the ride is accepted. */
@@ -150,6 +207,30 @@ async function refundRideCommission(booking) {
     return entry;
 }
 
+/**
+ * Manual credit (positive amount) or debit (negative) by an Airgo admin, e.g. after a complaint.
+ * Puts the driver online automatically when a credit lifts them above the minimum.
+ */
+async function adjustBalance(driverId, amount, reason, adminEmail) {
+    const crypto = require('crypto');
+    const value = Math.round(Number(amount));
+    if (!Number.isFinite(value) || value === 0) throw new Error('Enter an amount other than zero.');
+    const entry = await recordOnce({
+        driverId, type: 'adjustment', amount: value, reference: `ADJ-${driverId}-${crypto.randomBytes(5).toString('hex')}`,
+        description: `${value > 0 ? 'Credit' : 'Debit'} by Airgo · ${String(reason || 'Manual adjustment').slice(0, 120)}`,
+        createdBy: adminEmail || ''
+    });
+    const driver = await moveBalance(driverId, value);
+    if (!driver) throw new Error('Driver not found.');
+    if (value > 0 && !driver.isOnline && canGoOnline(driver)) {
+        applyAvailability(driver, true);
+        await driver.save();
+    }
+    entry.balanceAfter = walletBalance(driver);
+    await entry.save();
+    return { entry, balance: walletBalance(driver), isOnline: driver.isOnline };
+}
+
 /** Called after every booking save: charges on acceptance, refunds on cancellation. */
 async function syncRideCommission(booking) {
     if (!isWalletRide(booking)) return null;
@@ -160,6 +241,6 @@ async function syncRideCommission(booking) {
 
 module.exports = {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp,
-    fareOf, commissionFor, isWalletRide, walletBlockReason, chargeRideCommission, refundRideCommission, syncRideCommission
+    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps,
+    fareOf, commissionFor, isWalletRide, walletBlockReason, adjustBalance, chargeRideCommission, refundRideCommission, syncRideCommission
 };

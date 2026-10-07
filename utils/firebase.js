@@ -7,14 +7,23 @@ try {
     const serviceAccountBase64 = process.env.FIREBASE_SERVICE_ACCOUNT_B64;
     let serviceAccount = null;
 
-    if (serviceAccountBase64) {
+    // FIREBASE_SERVICE_ACCOUNT_JSON: the downloaded service-account file pasted as-is.
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+        try {
+            serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+        } catch (jsonErr) {
+            console.error("❌ FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON:", jsonErr.message);
+        }
+    }
+
+    if (!serviceAccount && serviceAccountBase64) {
         try {
             const decoded = Buffer.from(serviceAccountBase64, 'base64').toString('utf8');
             serviceAccount = JSON.parse(decoded);
         } catch (decErr) {
             console.error("❌ Failed to decode base64 FIREBASE_SERVICE_ACCOUNT_B64:", decErr);
         }
-    } else if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
+    } else if (!serviceAccount && process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
         serviceAccount = {
             projectId: process.env.FIREBASE_PROJECT_ID,
             clientEmail: process.env.FIREBASE_CLIENT_EMAIL,

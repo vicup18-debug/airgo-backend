@@ -12,10 +12,13 @@ const { periodStart, dateKey, onlineMinutesToday, payoutSummary, parseLimit } = 
 const crypto = require('crypto');
 const axios = require('axios');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
+const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, fareOf, commissionFor
+    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
 } = require('../../../utils/driverWallet');
+// Offers still being negotiated with the passenger are not trips yet.
+const NEGOTIATING = ['Pending Partner', 'Pending Client'];
 
 const TOP_UP_CHANNELS = { 'Bank transfer': ['bank_transfer'], 'Debit card': ['card'], USSD: ['ussd'] };
 
@@ -77,12 +80,55 @@ router.get('/me', async (req, res) => {
     try {
         const [vehicle, profile, rating] = await Promise.all([
             Car.findOne({ driverId: String(req.user._id) }).lean(),
-            DriverProfile.findOne({ userId: req.user._id }).select('vehicle').lean(),
+            DriverProfile.findOne({ userId: req.user._id }).select('vehicle licenseNumber licenseDocumentUrl identityDocumentUrl').lean(),
             ratingSummary(req.user._id)
         ]);
-        res.json({ driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating });
+        res.json({
+            driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating,
+            documents: {
+                licenseNumber: profile?.licenseNumber || '',
+                licenseUrl: profile?.licenseDocumentUrl || req.user.driversLicenseUrl || '',
+                identityUrl: profile?.identityDocumentUrl || req.user.idDocumentUrl || ''
+            }
+        });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the driver profile.', error: error.message });
+    }
+});
+
+// Replace the driver's licence or ID document (and licence number) after sign-up.
+router.put('/documents', async (req, res) => {
+    try {
+        const { licenseDataUrl, identityDataUrl, licenseNumber } = req.body || {};
+        if (!licenseDataUrl && !identityDataUrl && licenseNumber === undefined) {
+            return res.status(400).json({ message: 'Send a document or a licence number to update.' });
+        }
+        const [licenseUrl, identityUrl] = await Promise.all([
+            licenseDataUrl ? saveRegistrationDocument(licenseDataUrl, 'driver-license') : null,
+            identityDataUrl ? saveRegistrationDocument(identityDataUrl, 'driver-id') : null
+        ]);
+        const profileUpdate = {};
+        if (licenseUrl) profileUpdate.licenseDocumentUrl = licenseUrl;
+        if (identityUrl) profileUpdate.identityDocumentUrl = identityUrl;
+        if (typeof licenseNumber === 'string') profileUpdate.licenseNumber = licenseNumber.trim().slice(0, 40);
+        const userUpdate = {};
+        if (licenseUrl) userUpdate.driversLicenseUrl = licenseUrl;
+        if (identityUrl) userUpdate.idDocumentUrl = identityUrl;
+        await Promise.all([
+            Object.keys(profileUpdate).length ? DriverProfile.updateOne({ userId: req.user._id }, { $set: profileUpdate }) : null,
+            Object.keys(userUpdate).length ? User.updateOne({ _id: req.user._id }, { $set: userUpdate }) : null
+        ]);
+        const profile = await DriverProfile.findOne({ userId: req.user._id }).select('licenseNumber licenseDocumentUrl identityDocumentUrl').lean();
+        res.json({
+            message: 'Documents updated.',
+            documents: {
+                licenseNumber: profile?.licenseNumber || '',
+                licenseUrl: profile?.licenseDocumentUrl || licenseUrl || req.user.driversLicenseUrl || '',
+                identityUrl: profile?.identityDocumentUrl || identityUrl || req.user.idDocumentUrl || ''
+            }
+        });
+    } catch (error) {
+        res.status(400).json({ message: error.message || 'Could not update your documents.' });
     }
 });
 
@@ -106,7 +152,7 @@ router.get('/dashboard', async (req, res) => {
             DriverProfile.findOne({ userId: req.user._id }).select('vehicle').lean(),
             ratingSummary(req.user._id),
             Booking.countDocuments({ driverId, itemType: 'car', status: { $in: COMPLETED_STATUSES }, updatedAt: { $gte: today } }),
-            Booking.findOne({ driverId, itemType: 'car', status: { $in: ACTIVE_STATUSES } }).sort({ updatedAt: -1 }).lean(),
+            Booking.findOne({ driverId, itemType: 'car', status: { $in: ACTIVE_STATUSES }, offerStatus: { $nin: NEGOTIATING } }).sort({ updatedAt: -1 }).lean(),
             earningsFor(req.user._id, today),
             earningsFor(req.user._id)
         ]);
@@ -121,7 +167,7 @@ router.get('/dashboard', async (req, res) => {
             earnings: earningsAll,
             wallet: { model: 'escrow-earnings', currency: 'NGN', balance: earningsAll.pending },
             driverWallet: {
-                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                currency: 'NGN', balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE,
                 commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP
             },
             activeTrip
@@ -274,6 +320,9 @@ router.get('/payouts', async (req, res) => {
 
 router.get('/wallet', async (req, res) => {
     try {
+        // Pick up any top-up that was paid while the app was closed or the webhook was missed.
+        const credited = await reconcilePendingTopUps(req.user._id).catch(() => 0);
+        const driver = credited ? await User.findById(req.user._id).lean() : req.user;
         const allPayments = await TripPayment.find({ driverId: req.user._id }).sort({ createdAt: -1 }).lean();
         const summary = payoutSummary(allPayments);
         const walletTransactions = await DriverWalletTransaction.find({ driverId: req.user._id, status: { $ne: 'pending' } })
@@ -314,9 +363,9 @@ router.post('/wallet/top-up', async (req, res) => {
             metadata: JSON.stringify({ purpose: 'driver-wallet-topup', driverId: String(req.user._id) })
         };
         if (TOP_UP_CHANNELS[method]) payload.channels = TOP_UP_CHANNELS[method];
-        if (typeof req.body.callbackUrl === 'string' && /^(https?:\/\/|airgo-driver:\/\/)/i.test(req.body.callbackUrl)) {
-            payload.callback_url = req.body.callbackUrl;
-        }
+        // Paystack returns to our page, which credits the wallet and sends the driver back into the app.
+        // Paystack adds ?reference=… to this address.
+        payload.callback_url = `https://${req.get('host')}/api/payments/driver-return`;
         const response = await axios.post('https://api.paystack.co/transaction/initialize', payload,
             { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
         const data = response.data?.data;
@@ -335,34 +384,14 @@ router.get('/wallet/top-up/:reference', async (req, res) => {
     try {
         const transaction = await DriverWalletTransaction.findOne({ reference: req.params.reference, driverId: req.user._id, type: 'topup' });
         if (!transaction) return res.status(404).json({ message: 'Top up not found.' });
-        const result = (status) => User.findById(req.user._id).lean().then((driver) => res.json({
-            reference: transaction.reference, amount: transaction.amount, status,
+        const checked = await verifyTopUp(transaction.reference);
+        if (checked.status === 'amount_mismatch') return res.status(409).json({ message: 'The amount paid does not match this top up.' });
+        const driver = await User.findById(req.user._id).lean();
+        res.json({
+            reference: transaction.reference, amount: transaction.amount,
+            status: ['success', 'failed'].includes(checked.status) ? checked.status : 'pending',
             balance: walletBalance(driver), isOnline: driver?.isOnline === true, minimumOnlineBalance: MIN_ONLINE_BALANCE
-        }));
-        if (transaction.status !== 'pending') return result(transaction.status);
-
-        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
-        if (!secret) return res.status(503).json({ message: 'Payments are not available right now.' });
-        let data;
-        try {
-            const response = await axios.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(transaction.reference)}`,
-                { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
-            data = response.data?.data;
-        } catch (error) {
-            // Paystack answers 400/404 until the driver has actually started paying.
-            if (error.response?.status === 400 || error.response?.status === 404) return result('pending');
-            throw error;
-        }
-        if (data?.status === 'success') {
-            const credited = await creditTopUp(transaction.reference, data.amount);
-            if (credited.reason === 'amount_mismatch') return res.status(409).json({ message: 'The amount paid does not match this top up.' });
-            return result('success');
-        }
-        if (['failed', 'abandoned', 'reversed'].includes(data?.status)) {
-            await DriverWalletTransaction.updateOne({ _id: transaction._id, status: 'pending' }, { $set: { status: 'failed', completedAt: new Date() } });
-            return result('failed');
-        }
-        return result('pending');
+        });
     } catch (error) {
         res.status(502).json({ message: 'Could not check the payment.', error: error.response?.data?.message || error.message });
     }
@@ -405,6 +434,20 @@ router.put('/notification-preferences', async (req, res) => {
     }
 });
 
+// Passenger counter-offers waiting for this driver's answer, plus the driver's own counters
+// waiting for the passenger.
+router.get('/offers', async (req, res) => {
+    try {
+        const offers = await Booking.find({
+            driverId: String(req.user._id), itemType: 'car', offerStatus: { $in: NEGOTIATING },
+            status: { $nin: ['Cancelled', 'Rejected'] }
+        }).sort({ updatedAt: -1 }).limit(20).lean();
+        res.json({ offers });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load offers.', error: error.message });
+    }
+});
+
 router.put('/bookings/:id/counter-offer', async (req, res) => {
     try {
         const action = req.body.action;
@@ -414,9 +457,17 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
         if (String(booking.driverId) !== String(req.user._id)) return res.status(403).json({ message: 'This booking is assigned to another driver.' });
         if (booking.offerStatus !== 'Pending Partner') return res.status(409).json({ message: 'This booking is not awaiting a driver response.' });
 
+        if (action !== 'reject') {
+            const fare = action === 'counter' ? Number(req.body.fare) : fareOf(booking);
+            const walletReason = booking.rideRequestId ? walletBlockReason(req.user, fare) : null;
+            if (walletReason) return res.status(402).json({ code: 'LOW_WALLET_BALANCE', message: walletReason });
+        }
         if (action === 'accept') {
             booking.offerStatus = 'Accepted';
-            booking.status = 'Pending Escrow';
+            // Rides are paid to the driver directly, so an agreed fare means the trip is on.
+            booking.status = booking.rideRequestId ? 'Accepted' : 'Pending Escrow';
+            booking.commissionAmount = commissionFor(fareOf(booking));
+            booking.netPayout = fareOf(booking) - booking.commissionAmount;
         } else if (action === 'reject') {
             booking.offerStatus = 'Rejected';
             booking.status = 'Cancelled';

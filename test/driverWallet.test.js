@@ -112,3 +112,50 @@ test('a commission that drops the wallet below the minimum takes the driver offl
     assert.equal(driver.driverWalletBalance, 170);
     assert.equal(driver.isOnline, false);
 });
+
+test('admins can credit or debit a wallet with a reason', async (t) => {
+    const driver = { _id: 'd3', driverWalletBalance: 200, isOnline: false, save: async () => {} };
+    const created = [];
+    t.mock.method(DriverWalletTransaction, 'create', async (fields) => { const entry = { ...fields, save: async () => {} }; created.push(entry); return entry; });
+    t.mock.method(User, 'findByIdAndUpdate', async (_id, update) => { driver.driverWalletBalance += update.$inc.driverWalletBalance; return driver; });
+    const credit = await wallet.adjustBalance('d3', 1000, 'Paid by transfer, top up missing', 'ops@airgo.ng');
+    assert.equal(credit.balance, 1200);
+    assert.equal(driver.isOnline, true);
+    assert.equal(created[0].type, 'adjustment');
+    assert.equal(created[0].createdBy, 'ops@airgo.ng');
+    assert.match(created[0].description, /^Credit by Airgo/);
+    const debit = await wallet.adjustBalance('d3', -500, 'Duplicate credit', 'ops@airgo.ng');
+    assert.equal(debit.balance, 700);
+    await assert.rejects(() => wallet.adjustBalance('d3', 0, 'x', 'ops@airgo.ng'));
+});
+
+test('a top-up that includes Paystack fees is still credited', async (t) => {
+    const transaction = { _id: 't9', driverId: 'd9', amount: 1000, status: 'pending', reference: 'AGD-9', save: async () => {} };
+    t.mock.method(DriverWalletTransaction, 'findOne', async () => transaction);
+    t.mock.method(DriverWalletTransaction, 'findOneAndUpdate', async () => { transaction.status = 'success'; return transaction; });
+    t.mock.method(User, 'findByIdAndUpdate', async () => ({ _id: 'd9', driverWalletBalance: 1000, isOnline: true, save: async () => {} }));
+    const result = await wallet.creditTopUp('AGD-9', 101500);
+    assert.equal(result.credited, true);
+});
+
+test('a top-up that is still being paid is not marked failed, and a late success is credited', async (t) => {
+    const axios = require('axios');
+    process.env.PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || 'sk_test_x';
+    const transaction = { _id: 't7', reference: 'AGD-d7-abc', driverId: 'd7', amount: 2000, status: 'pending', type: 'topup', save: async () => {} };
+    const updates = [];
+    t.mock.method(DriverWalletTransaction, 'findOne', async () => transaction);
+    t.mock.method(DriverWalletTransaction, 'updateOne', async (...args) => { updates.push(args); });
+    let paystackStatus = 'abandoned';
+    t.mock.method(axios, 'get', async () => ({ data: { data: { status: paystackStatus, amount: 200000 } } }));
+
+    assert.equal((await wallet.verifyTopUp('AGD-d7-abc')).status, 'pending');
+    assert.equal(updates.length, 0, 'an unpaid checkout must not be marked failed');
+
+    let claimedFilter;
+    t.mock.method(DriverWalletTransaction, 'findOneAndUpdate', async (filter) => { claimedFilter = filter; transaction.status = 'success'; return transaction; });
+    t.mock.method(User, 'findByIdAndUpdate', async () => ({ _id: 'd7', driverWalletBalance: 2000, isOnline: true, save: async () => {} }));
+    paystackStatus = 'success';
+    const result = await wallet.verifyTopUp('AGD-d7-abc');
+    assert.equal(result.status, 'success');
+    assert.deepEqual(claimedFilter.status, { $in: ['pending', 'failed'] });
+});
