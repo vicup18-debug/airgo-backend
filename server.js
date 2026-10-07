@@ -117,6 +117,45 @@ app.get('/', (req, res) => {
 // (Bookings are managed by modules/client/routes/booking.js)
 
 // ==========================================
+// 💳 PAYSTACK RETURN PAGE (driver wallet top-ups)
+// ==========================================
+// Paystack sends the driver here after paying. We confirm the payment with Paystack straight away
+// (so the wallet is credited even if the app was closed) and then hand the driver back to Airgo Drive.
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+app.get('/api/payments/driver-return', async (req, res) => {
+    const reference = String(req.query.reference || req.query.trxref || '');
+    const valid = /^AGD-[A-Za-z0-9-]{1,80}$/.test(reference);
+    let status = 'pending';
+    if (valid) {
+        try {
+            status = (await require('./utils/driverWallet').verifyTopUp(reference)).status;
+        } catch (error) {
+            console.warn(`Could not confirm top up ${reference} on return:`, error.message);
+        }
+    }
+    const query = valid ? `?reference=${encodeURIComponent(reference)}` : '';
+    const appUrl = `airgo-driver://wallet-top-up${query}`;
+    const intentUrl = `intent://wallet-top-up${query}#Intent;scheme=airgo-driver;package=ng.airgo.drive;end`;
+    const title = status === 'success' ? 'Payment received' : status === 'failed' ? 'Payment not completed' : 'Confirming your payment';
+    const copy = status === 'success'
+        ? 'Your Airgo Drive wallet has been topped up. Taking you back to the app…'
+        : status === 'failed'
+            ? 'Paystack did not complete this payment. Go back to the app to try again.'
+            : 'We are confirming your payment with Paystack. Your wallet updates automatically in the app.';
+    res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)} · Airgo Drive</title>
+<style>body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f5f7fb;color:#0f172a;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+main{max-width:420px;text-align:center}h1{font-size:22px;margin:0 0 8px}p{color:#475569;line-height:1.5;margin:0 0 24px}
+a{display:block;background:#020181;color:#fff;text-decoration:none;padding:14px 18px;border-radius:12px;font-weight:600}</style></head>
+<body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(copy)}</p>
+<a id="back" href="${escapeHtml(appUrl)}">Return to Airgo Drive</a></main>
+<script>(function(){var android=/android/i.test(navigator.userAgent);var url=android?${JSON.stringify(intentUrl)}:${JSON.stringify(appUrl)};
+document.getElementById('back').href=url;setTimeout(function(){window.location.replace(url);},${status === 'success' ? 600 : 1200});})();</script>
+</body></html>`);
+});
+
+// ==========================================
 // 💳 PAYSTACK WEBHOOK
 // ==========================================
 const crypto = require('crypto');

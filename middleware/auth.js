@@ -27,6 +27,10 @@ const authMiddleware = async (req, res, next) => {
 
         const identity = userDocument.toObject();
         const authApp = normalizeApp(decoded.app);
+        // Admin accounts may not use the customer app (this also ends sessions signed in before the rule).
+        if (authApp === 'client' && ['admin', 'superadmin'].includes(identity.role)) {
+            return res.status(403).json({ code: 'ADMIN_ACCOUNT', error: 'Airgo admin accounts cannot use the customer app.', message: 'Airgo admin accounts cannot use the customer app.' });
+        }
         const memberships = await membershipsForUser(identity, authApp || undefined);
         const appMembership = authApp
             ? memberships.find(item => item.app === authApp && item.status === 'approved') ||

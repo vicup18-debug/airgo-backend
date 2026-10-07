@@ -1,10 +1,9 @@
 const express = require('express');
-const axios = require('axios');
 const router = express.Router();
 const User = require('../../../models/user');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { authMiddleware, superadminMiddleware } = require('../../../middleware/auth');
-const { walletBalance, creditTopUp, adjustBalance, MIN_ONLINE_BALANCE } = require('../../../utils/driverWallet');
+const { walletBalance, verifyTopUp, adjustBalance, MIN_ONLINE_BALANCE } = require('../../../utils/driverWallet');
 
 // Airgo HQ: every driver-wallet payment (top ups, commissions, refunds, manual adjustments).
 router.use(authMiddleware, superadminMiddleware);
@@ -74,30 +73,15 @@ router.post('/transactions/:reference/verify', async (req, res) => {
         const transaction = await DriverWalletTransaction.findOne({ reference: req.params.reference, type: 'topup' });
         if (!transaction) return res.status(404).json({ message: 'Top up not found.' });
         if (transaction.status === 'success') return res.json({ status: 'success', message: 'Already credited.', transaction });
-        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
-        if (!secret) return res.status(503).json({ message: 'Paystack is not configured.' });
-        let data;
-        try {
-            const response = await axios.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(transaction.reference)}`,
-                { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
-            data = response.data?.data;
-        } catch (error) {
-            if (error.response?.status === 400 || error.response?.status === 404) {
-                return res.json({ status: 'pending', message: 'Paystack has no completed payment for this reference.' });
-            }
-            throw error;
-        }
-        if (data?.status === 'success') {
-            const result = await creditTopUp(transaction.reference, data.requested_amount || data.amount);
-            if (result.reason === 'amount_mismatch') return res.status(409).json({ message: `Paystack shows ₦${(data.amount / 100).toLocaleString('en-NG')}, less than the top up amount.` });
+        if (!(process.env.PAYSTACK_SECRET_KEY || '').trim()) return res.status(503).json({ message: 'Paystack is not configured.' });
+        const checked = await verifyTopUp(transaction.reference);
+        if (checked.status === 'amount_mismatch') return res.status(409).json({ message: 'Paystack shows less than the top up amount.' });
+        if (checked.status === 'success') {
             await DriverWalletTransaction.updateOne({ _id: transaction._id }, { $set: { createdBy: req.user.email || '' } });
-            return res.json({ status: 'success', message: 'Payment confirmed and credited.', balance: result.balance });
+            return res.json({ status: 'success', message: 'Payment confirmed and credited.', balance: checked.balance });
         }
-        if (['failed', 'abandoned', 'reversed'].includes(data?.status)) {
-            await DriverWalletTransaction.updateOne({ _id: transaction._id, status: 'pending' }, { $set: { status: 'failed', completedAt: new Date() } });
-            return res.json({ status: 'failed', message: `Paystack marks this payment as ${data.status}.` });
-        }
-        res.json({ status: 'pending', message: `Paystack status: ${data?.status || 'unknown'}.` });
+        if (checked.status === 'failed') return res.json({ status: 'failed', message: `Paystack marks this payment as ${checked.paystackStatus}.` });
+        res.json({ status: 'pending', message: `Paystack status: ${checked.paystackStatus || 'not started'}.` });
     } catch (error) {
         res.status(502).json({ message: 'Could not verify with Paystack.', error: error.response?.data?.message || error.message });
     }

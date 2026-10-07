@@ -347,6 +347,8 @@ router.post('/resend-verification', async (req, res) => {
 // 🟢 LOGIN AN EXISTING USER
 const PARTNER_ROLES = ['partner', 'driver'];
 const PARTNER_ACCOUNT_MESSAGE = 'This is a partner account. Please sign in with the Airgo partner app, or use a different email for customer bookings.';
+const ADMIN_ROLES = ['admin', 'superadmin'];
+const ADMIN_ACCOUNT_MESSAGE = 'Airgo admin accounts cannot sign in to the customer app. Use the admin dashboard on airgo.ng, or a separate personal account for bookings.';
 
 router.post('/login', async (req, res) => {
     try {
@@ -398,6 +400,9 @@ router.post('/login', async (req, res) => {
         // Partner and driver accounts belong in the partner apps, not the customer app.
         if (requestedApp === 'client' && PARTNER_ROLES.includes(user.role)) {
             return res.status(403).json({ code: 'PARTNER_ACCOUNT', message: PARTNER_ACCOUNT_MESSAGE });
+        }
+        if (requestedApp === 'client' && ADMIN_ROLES.includes(user.role)) {
+            return res.status(403).json({ code: 'ADMIN_ACCOUNT', message: ADMIN_ACCOUNT_MESSAGE });
         }
 
         let membership = null;
@@ -919,6 +924,9 @@ router.post('/google', async (req, res) => {
         
         if (user && normalizeApp(app) === 'client' && PARTNER_ROLES.includes(user.role)) {
             return res.status(403).json({ code: 'PARTNER_ACCOUNT', message: PARTNER_ACCOUNT_MESSAGE });
+        }
+        if (user && normalizeApp(app) === 'client' && ADMIN_ROLES.includes(user.role)) {
+            return res.status(403).json({ code: 'ADMIN_ACCOUNT', message: ADMIN_ACCOUNT_MESSAGE });
         }
         if (user) {
             isLinked = true;

@@ -15,7 +15,7 @@ const DriverWalletTransaction = require('../../../models/driverWalletTransaction
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, fareOf, commissionFor, walletBlockReason
+    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
 } = require('../../../utils/driverWallet');
 // Offers still being negotiated with the passenger are not trips yet.
 const NEGOTIATING = ['Pending Partner', 'Pending Client'];
@@ -167,7 +167,7 @@ router.get('/dashboard', async (req, res) => {
             earnings: earningsAll,
             wallet: { model: 'escrow-earnings', currency: 'NGN', balance: earningsAll.pending },
             driverWallet: {
-                currency: 'NGN', balance: walletBalance(req.user), minimumOnlineBalance: MIN_ONLINE_BALANCE,
+                currency: 'NGN', balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE,
                 commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP
             },
             activeTrip
@@ -320,6 +320,9 @@ router.get('/payouts', async (req, res) => {
 
 router.get('/wallet', async (req, res) => {
     try {
+        // Pick up any top-up that was paid while the app was closed or the webhook was missed.
+        const credited = await reconcilePendingTopUps(req.user._id).catch(() => 0);
+        const driver = credited ? await User.findById(req.user._id).lean() : req.user;
         const allPayments = await TripPayment.find({ driverId: req.user._id }).sort({ createdAt: -1 }).lean();
         const summary = payoutSummary(allPayments);
         const walletTransactions = await DriverWalletTransaction.find({ driverId: req.user._id, status: { $ne: 'pending' } })
@@ -360,9 +363,9 @@ router.post('/wallet/top-up', async (req, res) => {
             metadata: JSON.stringify({ purpose: 'driver-wallet-topup', driverId: String(req.user._id) })
         };
         if (TOP_UP_CHANNELS[method]) payload.channels = TOP_UP_CHANNELS[method];
-        if (typeof req.body.callbackUrl === 'string' && /^(https?:\/\/|airgo-driver:\/\/)/i.test(req.body.callbackUrl)) {
-            payload.callback_url = req.body.callbackUrl;
-        }
+        // Paystack returns to our page, which credits the wallet and sends the driver back into the app.
+        // Paystack adds ?reference=… to this address.
+        payload.callback_url = `https://${req.get('host')}/api/payments/driver-return`;
         const response = await axios.post('https://api.paystack.co/transaction/initialize', payload,
             { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
         const data = response.data?.data;
@@ -381,34 +384,14 @@ router.get('/wallet/top-up/:reference', async (req, res) => {
     try {
         const transaction = await DriverWalletTransaction.findOne({ reference: req.params.reference, driverId: req.user._id, type: 'topup' });
         if (!transaction) return res.status(404).json({ message: 'Top up not found.' });
-        const result = (status) => User.findById(req.user._id).lean().then((driver) => res.json({
-            reference: transaction.reference, amount: transaction.amount, status,
+        const checked = await verifyTopUp(transaction.reference);
+        if (checked.status === 'amount_mismatch') return res.status(409).json({ message: 'The amount paid does not match this top up.' });
+        const driver = await User.findById(req.user._id).lean();
+        res.json({
+            reference: transaction.reference, amount: transaction.amount,
+            status: ['success', 'failed'].includes(checked.status) ? checked.status : 'pending',
             balance: walletBalance(driver), isOnline: driver?.isOnline === true, minimumOnlineBalance: MIN_ONLINE_BALANCE
-        }));
-        if (transaction.status !== 'pending') return result(transaction.status);
-
-        const secret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
-        if (!secret) return res.status(503).json({ message: 'Payments are not available right now.' });
-        let data;
-        try {
-            const response = await axios.get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(transaction.reference)}`,
-                { headers: { Authorization: `Bearer ${secret}` }, timeout: 10000 });
-            data = response.data?.data;
-        } catch (error) {
-            // Paystack answers 400/404 until the driver has actually started paying.
-            if (error.response?.status === 400 || error.response?.status === 404) return result('pending');
-            throw error;
-        }
-        if (data?.status === 'success') {
-            const credited = await creditTopUp(transaction.reference, data.requested_amount || data.amount);
-            if (credited.reason === 'amount_mismatch') return res.status(409).json({ message: 'The amount paid does not match this top up.' });
-            return result('success');
-        }
-        if (['failed', 'abandoned', 'reversed'].includes(data?.status)) {
-            await DriverWalletTransaction.updateOne({ _id: transaction._id, status: 'pending' }, { $set: { status: 'failed', completedAt: new Date() } });
-            return result('failed');
-        }
-        return result('pending');
+        });
     } catch (error) {
         res.status(502).json({ message: 'Could not check the payment.', error: error.response?.data?.message || error.message });
     }
