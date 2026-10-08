@@ -5,6 +5,8 @@ const bookingSchema = new mongoose.Schema({
     userId: { type: String, required: true },
     itemId: { type: String, required: true },
     rideRequestId: { type: String },
+    // Rides and deliveries: how the customer pays the driver directly ('Cash' or 'Bank transfer').
+    ridePaymentMethod: { type: String },
     itemName: { type: String, required: true },
     itemType: { type: String, enum: ['hotel', 'car'], required: true },
     partnerId: { type: String, required: true },

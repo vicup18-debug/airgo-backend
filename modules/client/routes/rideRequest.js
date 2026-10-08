@@ -8,7 +8,7 @@ const RideRequest = require('../../../models/rideRequest');
 const Car = require('../../../models/cars');
 const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
-const { getDriverBidBlockReason, getClientBidBlockReason } = require('../../../utils/tripGuards');
+const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
@@ -81,7 +81,7 @@ router.post('/', async (req, res) => {
             userId, clientName, clientEmail, clientPhone,
             fromAddress, toAddress, checkIn, checkOut,
             distance, offeredPrice = '0', travelScope, city,
-            pickupCoords, dropoffCoords, requestType = 'ride', deliveryDetails
+            pickupCoords, dropoffCoords, requestType = 'ride', deliveryDetails, paymentMethod
         } = req.body;
 
         if (!fromAddress || !toAddress || !checkIn) {
@@ -145,6 +145,7 @@ router.post('/', async (req, res) => {
             offeredPrice,
             travelScope: travelScope || 'Intra-City',
             requestType,
+            paymentMethod: paymentMethod === 'Bank transfer' ? 'Bank transfer' : 'Cash',
             deliveryDetails: requestType === 'delivery' ? {
                 packageSize: deliveryDetails.packageSize,
                 fragile: Boolean(deliveryDetails.fragile),
@@ -334,6 +335,36 @@ router.get('/user/:userId', async (req, res) => {
 });
 
 // Retrieve one request for client polling while drivers bid.
+// The signed-in customer's open ride or delivery: a request still collecting bids, or a booking
+// whose price is being negotiated / agreed but not finished. The apps use it to send the customer
+// back to it (e.g. "You have an active price negotiation" with nothing on screen to resolve it).
+const OPEN_RIDE_BOOKING_STATUSES = ['Accepted', 'Trip Start Pending', 'Trip Started', 'Trip End Pending'];
+router.get('/mine/active', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
+        const userId = authUser._id.toString();
+        const [request, booking] = await Promise.all([
+            RideRequest.findOne({ userId, status: { $in: ['pending', 'Pending'] } }).sort({ createdAt: -1 }).lean(),
+            Booking.findOne({
+                userId, itemType: 'car', rideRequestId: { $exists: true, $ne: '' },
+                $or: [
+                    { offerStatus: { $in: NEGOTIATION_STATUSES }, status: { $nin: ['Cancelled', 'Archived'] }, updatedAt: { $gte: liveNegotiationSince() } },
+                    { status: { $in: OPEN_RIDE_BOOKING_STATUSES } }
+                ]
+            }).sort({ updatedAt: -1 }).lean()
+        ]);
+        const typeOf = (item) => item && (item.requestType || (item.itemId === 'package_delivery' ? 'delivery' : 'ride'));
+        res.json({
+            request: request ? { ...request, requestType: typeOf(request) } : null,
+            booking: booking ? { ...booking, requestType: typeOf(booking) } : null
+        });
+    } catch (error) {
+        console.error("Error loading active ride:", error);
+        res.status(500).json({ message: "Could not load your active request." });
+    }
+});
+
 router.get('/:id', async (req, res) => {
     try {
         const authUser = await getAuthUser(req);
@@ -557,6 +588,7 @@ router.post('/:id/accept', async (req, res) => {
             userId: rideRequest.userId,
             itemId: 'taxi_ride', // placeholder ID
             rideRequestId: rideRequest._id.toString(),
+            ridePaymentMethod: rideRequest.paymentMethod || 'Cash',
             itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
@@ -871,6 +903,19 @@ router.put('/:id/cancel', async (req, res) => {
 
 const autoCancelPendingRideRequests = async () => {
     try {
+        // Price negotiations nobody answered: cancel them so they stop blocking new requests.
+        const staleNegotiations = await Booking.find({
+            itemType: 'car', rideRequestId: { $exists: true, $ne: '' },
+            offerStatus: { $in: NEGOTIATION_STATUSES }, status: { $nin: ['Cancelled', 'Archived'] },
+            updatedAt: { $lt: new Date(Date.now() - NEGOTIATION_TTL_MS) }
+        }).limit(100);
+        for (const booking of staleNegotiations) {
+            booking.offerStatus = 'Rejected';
+            booking.status = 'Cancelled';
+            await booking.save().catch(err => console.error(`Could not expire negotiation ${booking._id}:`, err.message));
+            if (ioInstance) ioInstance.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
+        }
+
         const twentyMinutesAgo = new Date(Date.now() - 20 * 60 * 1000);
         const expiredRequests = await RideRequest.find({
             status: { $in: ['pending', 'Pending'] },
