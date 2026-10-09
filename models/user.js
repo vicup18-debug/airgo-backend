@@ -30,6 +30,12 @@ const userSchema = new mongoose.Schema({
     accountName: { type: String },
     bankCode: { type: String },
     paystack_recipient_code: { type: String },
+
+    // 🟢 ADMIN DISBURSEMENT PIN (hashed; never sent to the browser)
+    disbursementPinHash: { type: String, select: false },
+    disbursementPinSetAt: { type: Date },
+    disbursementPinFailures: { type: Number, default: 0, select: false },
+    disbursementPinLockedUntil: { type: Date },
     city: { type: String, default: '' },
 
     partnerType: {
@@ -80,6 +86,9 @@ const userSchema = new mongoose.Schema({
             default: [0, 0]
         }
     },
+    // How far (km) from a pickup this driver or rider accepts new requests. Set in Airgo Drive.
+    requestRadiusKm: { type: Number, default: 5, min: 1, max: 20 },
+
     isOnline: {
         type: Boolean,
         default: false

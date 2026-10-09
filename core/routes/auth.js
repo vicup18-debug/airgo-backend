@@ -20,8 +20,7 @@ const {
     profileForRegistration,
     roleForRegistration
 } = require('../../services/appAccess');
-const { saveRegistrationDocument } = require('../../utils/registrationDocuments');
-const { storeFile, uniqueName } = require('../../utils/fileStorage');
+const { saveProfilePhoto, saveRegistrationDocument } = require('../../utils/registrationDocuments');
 
 const { getJwtSecret } = require('../../utils/jwtSecret');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -177,7 +176,7 @@ router.post('/register', async (req, res) => {
             idNumber, idDocumentUrl, idDocumentDataUrl,
             cacNumber, cacCertificateUrl, driversLicenseUrl, driversLicenseDataUrl,
             vehicleRegistrationDataUrl, roadworthinessDataUrl, insuranceDataUrl,
-            profileImageUrl,
+            profileImageDataUrl,
             bankName, accountNumber, accountName, bankCode, partnerId, city, app
         } = req.body;
 
@@ -237,6 +236,8 @@ router.post('/register', async (req, res) => {
             ? await saveRegistrationDocument(roadworthinessDataUrl, 'vehicle-roadworthiness') : '';
         const insuranceDocumentUrl = insuranceDataUrl
             ? await saveRegistrationDocument(insuranceDataUrl, 'vehicle-insurance') : '';
+        // Drivers and dispatch riders add a face photo at sign-up; customers see it on bids and trips.
+        const persistedProfileImageUrl = profileImageDataUrl ? await saveProfilePhoto(profileImageDataUrl, 'profile-signup') : '';
 
         // 🟢 FIXED: Added the missing fields to be saved in MongoDB
         const verificationToken = createVerificationToken(app);
@@ -246,7 +247,7 @@ router.post('/register', async (req, res) => {
             email: normalizedEmail,
             password: hashedPassword,
             phoneNumber: phone,
-            profileImageUrl: profileImageUrl || '',
+            profileImageUrl: persistedProfileImageUrl,
             idNumber: idNumber || '',
             idDocumentUrl: persistedIdDocumentUrl,
             businessName: businessName || '',
@@ -1086,14 +1087,12 @@ router.put('/profile/:id', authMiddleware, accountOwnerOrAdminMiddleware, async 
         if (bankCode !== undefined) user.bankCode = bankCode;
         if (city !== undefined) user.city = city;
 
-        // Handle profileImage base64 upload
-        if (profileImage && profileImage.startsWith('data:image/')) {
-            const matches = profileImage.match(/^data:image\/([A-Za-z-+\/]+);base64,(.+)$/);
-            if (matches && matches.length === 3) {
-                const extension = matches[1] === 'jpeg' ? 'jpg' : matches[1];
-                const imageBuffer = Buffer.from(matches[2], 'base64');
-                const mimeType = `image/${matches[1]}`;
-                user.profileImageUrl = await storeFile(imageBuffer, mimeType, uniqueName(`profile-${user._id}`), 'profiles');
+        // Profile photo (base64 data URL from the apps). A bad photo is reported instead of silently ignored.
+        if (typeof profileImage === 'string' && profileImage.startsWith('data:image/')) {
+            try {
+                user.profileImageUrl = await saveProfilePhoto(profileImage, `profile-${user._id}`);
+            } catch (photoError) {
+                return res.status(400).json({ message: photoError.message });
             }
         }
 

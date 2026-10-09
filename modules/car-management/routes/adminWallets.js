@@ -4,6 +4,8 @@ const User = require('../../../models/user');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { authMiddleware, superadminMiddleware } = require('../../../middleware/auth');
 const { walletBalance, verifyTopUp, adjustBalance, MIN_ONLINE_BALANCE } = require('../../../utils/driverWallet');
+const AuditLog = require('../../../models/auditLog');
+const { requireDisbursementPin } = require('../../../utils/disbursementPin');
 
 // Airgo HQ: every driver-wallet payment (top ups, commissions, refunds, manual adjustments).
 router.use(authMiddleware, superadminMiddleware);
@@ -88,11 +90,18 @@ router.post('/transactions/:reference/verify', async (req, res) => {
 });
 
 // Manual credit or debit, e.g. a driver paid but the top up did not reach the wallet.
-router.post('/drivers/:driverId/adjust', async (req, res) => {
+// Needs the admin's disbursement PIN, like every other admin money movement.
+router.post('/drivers/:driverId/adjust', requireDisbursementPin('driver_wallet_adjust'), async (req, res) => {
     try {
         const reason = String(req.body.reason || '').trim();
         if (!reason) return res.status(400).json({ message: 'Give a reason for the adjustment.' });
         const result = await adjustBalance(req.params.driverId, req.body.amount, reason, req.user.email);
+        const admin = req.identity || req.user;
+        await AuditLog.create({
+            actorId: String(admin._id), actorEmail: admin.email, actorName: admin.name, actorRole: admin.role,
+            action: 'DRIVER_WALLET_ADJUSTED',
+            details: { driverId: req.params.driverId, amount: Number(req.body.amount), reason }
+        }).catch(err => console.error('Audit log failed:', err.message));
         res.json({ message: 'Wallet updated.', ...result });
     } catch (error) {
         res.status(400).json({ message: error.message || 'Could not adjust the wallet.' });

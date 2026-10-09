@@ -29,3 +29,20 @@ test('uploads go to Cloudinary when it is configured, and return its URL', async
     process.env = env;
   }
 });
+
+test('profile photos with wrapped base64 lines are accepted and stored', async () => {
+    const { saveProfilePhoto } = require('../utils/registrationDocuments');
+    const saved = { ...process.env };
+    delete process.env.CLOUDINARY_CLOUD_NAME;
+    try {
+        const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+        const wrapped = `data:image/png;base64,${pixel.slice(0, 40)}\n${pixel.slice(40)}`;
+        const url = await saveProfilePhoto(wrapped, 'test-profile');
+        assert.match(url, /^\/uploads\/test-profile-.*\.png$/);
+        require('fs').unlinkSync(require('path').join(__dirname, '../public', url));
+        await assert.rejects(saveProfilePhoto('data:application/pdf;base64,AAAA'), /JPEG, PNG/);
+    } finally {
+        process.env.CLOUDINARY_CLOUD_NAME = saved.CLOUDINARY_CLOUD_NAME;
+        if (saved.CLOUDINARY_CLOUD_NAME === undefined) delete process.env.CLOUDINARY_CLOUD_NAME;
+    }
+});

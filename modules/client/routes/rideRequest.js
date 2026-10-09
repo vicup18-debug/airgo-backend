@@ -9,6 +9,7 @@ const Car = require('../../../models/cars');
 const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
+const { requestRadiusKm } = require('../../../utils/requestRadius');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
@@ -180,7 +181,7 @@ router.post('/', async (req, res) => {
                     isActive: { $ne: false }, isDeleted: { $ne: true }, $or: audience
                 });
 
-                // Strictly filter only drivers located <= 5.0 km from the client
+                // Only drivers within the distance each one chose in Airgo Drive (5 km unless they changed it)
                 nearbyDrivers = allDrivers.filter(driver => {
                     if (!driver.currentLocation || !Array.isArray(driver.currentLocation.coordinates) || driver.currentLocation.coordinates.length < 2) {
                         return false;
@@ -190,16 +191,16 @@ router.post('/', async (req, res) => {
 
                     const distKm = calculateHaversineDistanceKm(pickupLat, pickupLon, dLat, dLon);
                     console.log(`📏 Proximity check: Driver ${driver.name || 'Driver'} (${driver._id}) is ${distKm.toFixed(2)}km from pickup.`);
-                    return distKm <= 5.0; // Strictly 5.0 km or less
+                    return distKm <= requestRadiusKm(driver);
                 });
 
-                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} drivers strictly within 5km.`);
+                console.log(`🔍 Proximity Matching: Found ${nearbyDrivers.length} drivers within their chosen request radius.`);
             } catch (queryErr) {
                 console.error("Proximity query error:", queryErr);
             }
         }
 
-        // Broadcast real-time websocket event ONLY to nearby drivers within 5.0km
+        // Broadcast real-time websocket event ONLY to drivers whose request radius covers the pickup
         const io = req.app.get('io');
         if (io && nearbyDrivers.length > 0) {
             nearbyDrivers.forEach(driver => {
@@ -263,7 +264,7 @@ router.get('/available', async (req, res) => {
         }
         const requests = await RideRequest.find(query).sort({ createdAt: -1 });
 
-        // If requester is a driver, enforce STRICT 5.0 km radius based on driver's live GPS coordinates
+        // Drivers only see requests within the request radius they chose (default 5 km) of their live position
         if (user.role === 'driver') {
             // Determine driver's live coordinates (from query params or database record)
             let driverLat = parseFloat(req.query.lat);
@@ -288,13 +289,14 @@ router.get('/available', async (req, res) => {
             const hasValidDriverCoords = !isNaN(driverLat) && !isNaN(driverLon) && (driverLat !== 0 || driverLon !== 0);
 
             if (hasValidDriverCoords) {
+                const radiusKm = requestRadiusKm(user);
                 const filteredRequests = requests.filter(reqDoc => {
                     if (reqDoc.pickupCoords && Array.isArray(reqDoc.pickupCoords.coordinates) && reqDoc.pickupCoords.coordinates.length >= 2) {
                         const [pLon, pLat] = reqDoc.pickupCoords.coordinates;
                         if (pLon !== 0 || pLat !== 0) {
                             const distKm = calculateHaversineDistanceKm(driverLat, driverLon, pLat, pLon);
                             console.log(`📏 Driver Proximity Check (${reqDoc._id}): ${distKm.toFixed(2)}km`);
-                            return distKm <= 5.0; // Strictly 5.0km or less
+                            return distKm <= radiusKm;
                         }
                     }
                     return false; // Exclude if pickup coordinates cannot be verified
