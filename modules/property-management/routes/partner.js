@@ -12,8 +12,11 @@ const { authMiddleware, hotelPartnerMiddleware } = require('../../../middleware/
 
 router.use(authMiddleware, hotelPartnerMiddleware);
 
-const paidStatuses = ['Paid', 'Paid Out', 'Completed & Disbursed', 'Approved for Disbursement'];
-const escrowStatuses = ['Paid - Escrow Secured', 'Confirmed', 'Completed'];
+// Money already sent to the host vs. money Airgo still holds. 'Paid' means the guest paid (held in escrow).
+const paidStatuses = ['Paid Out', 'Completed & Disbursed'];
+// The stay is over and the payout is waiting for an Airgo admin to send it.
+const payoutPendingStatuses = ['Completed & Awaiting Disbursement', 'Approved for Disbursement'];
+const escrowStatuses = ['Paid', 'Paid - Escrow Secured', 'Confirmed', 'Completed', ...payoutPendingStatuses];
 
 function money(value) {
     const number = Number(String(value || 0).replace(/[^0-9.-]/g, ''));
@@ -273,10 +276,11 @@ router.get('/earnings', async (req, res) => {
     const payoutHistory = bookings.map(booking => ({
         id: String(booking._id), guest: booking.clientName || 'Guest', property: booking.itemName,
         checkIn: booking.checkIn, amount: money(booking.netPayout || booking.totalPrice),
-        status: paidStatuses.includes(booking.status) ? 'Paid' : 'In escrow'
+        status: paidStatuses.includes(booking.status) ? 'Paid'
+            : payoutPendingStatuses.includes(booking.status) ? 'Payout pending' : 'In escrow'
     }));
     res.json({
-        heldInEscrow: payoutHistory.filter(item => item.status === 'In escrow').reduce((sum, item) => sum + item.amount, 0),
+        heldInEscrow: payoutHistory.filter(item => item.status !== 'Paid').reduce((sum, item) => sum + item.amount, 0),
         paidThisMonth: bookings.filter(booking => paidStatuses.includes(booking.status) && new Date(booking.updatedAt || booking.createdAt) >= monthStart)
             .reduce((sum, booking) => sum + money(booking.netPayout || booking.totalPrice), 0),
         bookingsPaidOut: bookings.filter(booking => paidStatuses.includes(booking.status)).length,

@@ -15,6 +15,7 @@ const DriverWalletTransaction = require('../../../models/driverWalletTransaction
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 const { sendPushNotification } = require('../../../utils/firebase');
 const { REQUEST_RADIUS_OPTIONS_KM, parseRequestRadius, requestRadiusKm } = require('../../../utils/requestRadius');
+const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
@@ -473,7 +474,13 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
         const booking = await Booking.findById(req.params.id);
         if (!booking) return res.status(404).json({ message: 'Booking not found.' });
         if (String(booking.driverId) !== String(req.user._id)) return res.status(403).json({ message: 'This booking is assigned to another driver.' });
-        if (booking.offerStatus !== 'Pending Partner') return res.status(409).json({ message: 'This booking is not awaiting a driver response.' });
+        // A driver may also cancel their own price while it waits on the customer.
+        const cancellingOwnOffer = action === 'reject' && booking.offerStatus === 'Pending Client';
+        if (booking.offerStatus !== 'Pending Partner' && !cancellingOwnOffer) return res.status(409).json({ message: 'This booking is not awaiting a driver response.' });
+        if (action === 'counter') {
+            const limitReason = counterBlockReason(booking, 'driver');
+            if (limitReason) return res.status(409).json({ code: 'COUNTER_LIMIT', message: limitReason });
+        }
 
         if (action !== 'reject') {
             const fare = action === 'counter' ? Number(req.body.fare) : fareOf(booking);
@@ -497,6 +504,7 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
             booking.commissionAmount = Math.round(fare * 0.11);
             booking.netPayout = Math.round(fare) - booking.commissionAmount;
             booking.offerStatus = 'Pending Client';
+            recordCounter(booking, 'driver');
         }
         await booking.save();
         const io = req.app.get('io');
@@ -510,7 +518,9 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
         const who = isDelivery ? 'rider' : 'driver';
         const pushText = {
             accept: [`Your ${who} accepted`, `${booking.driverName || `The ${who}`} accepted ₦${fareOf(booking).toLocaleString('en-NG')}.`],
-            reject: [`Your offer was declined`, `${booking.driverName || `The ${who}`} declined your offer. You can request again.`],
+            reject: cancellingOwnOffer
+                ? [`Offer withdrawn`, `${booking.driverName || `The ${who}`} withdrew their price. You can request again.`]
+                : [`Your offer was declined`, `${booking.driverName || `The ${who}`} declined your offer. You can request again.`],
             counter: [`New price from your ${who}`, `${booking.driverName || `The ${who}`} offered ₦${fareOf(booking).toLocaleString('en-NG')}. Open Airgo to accept, counter or decline.`]
         }[action];
         sendPushNotification(String(booking.userId), pushText[0], pushText[1], {
