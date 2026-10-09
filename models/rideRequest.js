@@ -13,6 +13,8 @@ const rideRequestSchema = new mongoose.Schema({
     offeredPrice: { type: String, required: false, default: '0' },
     travelScope: { type: String, default: 'Intra-City' },
     requestType: { type: String, enum: ['ride', 'delivery'], default: 'ride' },
+    // How the customer will pay the driver when the trip ends (rides are paid to the driver directly).
+    paymentMethod: { type: String, enum: ['Cash', 'Bank transfer'], default: 'Cash' },
     deliveryDetails: {
         packageSize: { type: String, enum: ['Document', 'Small', 'Medium', 'Large'] },
         fragile: { type: Boolean, default: false },

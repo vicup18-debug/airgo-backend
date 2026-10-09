@@ -12,6 +12,10 @@ const AWAITING_TRIP_STATUSES = [
 ];
 
 const NEGOTIATION_STATUSES = ['Pending Partner', 'Pending Client'];
+// A price negotiation nobody has touched for this long is abandoned: it no longer blocks new
+// requests and the clean-up job in rideRequest.js cancels it.
+const NEGOTIATION_TTL_MS = 30 * 60 * 1000;
+const liveNegotiationSince = () => new Date(Date.now() - NEGOTIATION_TTL_MS);
 
 function buildExcludeId(excludeId) {
     if (!excludeId) return {};
@@ -39,6 +43,7 @@ async function getDriverBidBlockReason(driverId, options = {}) {
         isOffer: true,
         offerStatus: { $in: NEGOTIATION_STATUSES },
         status: { $nin: ['Archived', 'Cancelled'] },
+        updatedAt: { $gte: liveNegotiationSince() },
         ...bookingExclude
     });
     if (activeNegotiation) {
@@ -97,6 +102,7 @@ async function getClientBidBlockReason(userId, options = {}) {
         isOffer: true,
         offerStatus: { $in: NEGOTIATION_STATUSES },
         status: { $nin: ['Archived', 'Cancelled'] },
+        updatedAt: { $gte: liveNegotiationSince() },
         ...bookingExclude
     });
     if (activeNegotiation) {
@@ -127,6 +133,8 @@ module.exports = {
     ONGOING_TRIP_STATUSES,
     AWAITING_TRIP_STATUSES,
     NEGOTIATION_STATUSES,
+    NEGOTIATION_TTL_MS,
+    liveNegotiationSince,
     getDriverBidBlockReason,
     getClientBidBlockReason
 };

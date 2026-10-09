@@ -6,6 +6,7 @@ function registerClientRoutes(app) {
     app.use('/api/bookings', require('./routes/mobileBooking'));
     app.use('/api/bookings', bookingRouter);
     app.use('/api/chats', require('./routes/chats'));
+    app.use('/api/calls', require('./routes/calls'));
     app.use('/api/coupons', require('./routes/coupons'));
     app.use('/api/ride-requests', rideRequestRouter);
     app.use('/api/stays', require('./routes/stays'));

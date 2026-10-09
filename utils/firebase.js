@@ -102,7 +102,12 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             stringData[k] = String(stringData[k]);
         });
 
-        const targetApp = stringData.targetApp || (stringData.click_action === '/driver' ? 'vehicle' : 'client');
+        // Which of the user's apps should get it: drivers use Airgo Drive, partners may be on Drive
+        // (car hire) or Airgo Stay (hotels), everyone else the customer app.
+        const targetApps = stringData.targetApp ? [stringData.targetApp]
+            : stringData.click_action === '/driver' ? ['vehicle']
+                : stringData.click_action === '/partner' ? ['vehicle', 'property']
+                    : ['client'];
         const androidChannelId = stringData.channelId || 'airgo-urgent-alerts';
         const customSound = stringData.sound || 'default';
         
@@ -113,7 +118,7 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         const expoData = { ...stringData };
         const destinations = [
             ...(user.pushTokens || [])
-                .filter(item => item.app === targetApp)
+                .filter(item => targetApps.includes(item.app))
                 .map(item => ({ token: item.token, provider: item.provider })),
             ...(user.fcmToken ? [{ token: user.fcmToken, provider: isExpoPushToken(user.fcmToken) ? 'expo' : 'fcm' }] : [])
         ].filter((item, index, all) => item.token && all.findIndex(candidate => candidate.token === item.token) === index);
@@ -161,7 +166,16 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         // We now leave the notification block intact so Google Play Services guarantees delivery,
         // and we rely on Notifee in the background task to add the full-screen wake overlay if possible.
         
-            await messaging.send(payload);
+            // One bad token (app uninstalled, old install) must not stop delivery to the user's other devices.
+            try {
+                await messaging.send(payload);
+            } catch (error) {
+                const code = error?.errorInfo?.code || error?.code || '';
+                if (['messaging/registration-token-not-registered', 'messaging/invalid-registration-token', 'messaging/invalid-argument'].includes(code)) {
+                    await User.updateOne({ _id: userId }, { $pull: { pushTokens: { token: destination.token } } }).catch(() => undefined);
+                }
+                console.error(`❌ FCM Push failed for user ${userId} (${code || 'unknown'}):`, error.message);
+            }
         }
         if (destinations.length) console.log(`📡 Push: Sent "${title}" to user ${userId}`);
     } catch (err) {

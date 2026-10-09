@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
+const { sendPushNotification } = require('../../../utils/firebase');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
@@ -487,6 +488,19 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
             io.to(String(booking.userId)).emit('booking_updated', booking);
             io.to(String(req.user._id)).emit('booking_updated', booking);
         }
+        // Tell the customer straight away, so a rider's final price never sits unseen.
+        const isDelivery = booking.itemId === 'package_delivery';
+        const who = isDelivery ? 'rider' : 'driver';
+        const pushText = {
+            accept: [`Your ${who} accepted`, `${booking.driverName || `The ${who}`} accepted ₦${fareOf(booking).toLocaleString('en-NG')}.`],
+            reject: [`Your offer was declined`, `${booking.driverName || `The ${who}`} declined your offer. You can request again.`],
+            counter: [`New price from your ${who}`, `${booking.driverName || `The ${who}`} offered ₦${fareOf(booking).toLocaleString('en-NG')}. Open Airgo to accept, counter or decline.`]
+        }[action];
+        sendPushNotification(String(booking.userId), pushText[0], pushText[1], {
+            bookingId: String(booking._id), rideRequestId: String(booking.rideRequestId || ''),
+            requestType: isDelivery ? 'delivery' : 'ride', type: `driver_counter_${action}`,
+            targetApp: 'client', channelId: isDelivery ? 'deliveries' : 'rides'
+        }).catch(() => undefined);
         res.json({ message: `Counter-offer ${action}ed.`, booking });
     } catch (error) {
         res.status(500).json({ message: 'Could not respond to the counter-offer.', error: error.message });
