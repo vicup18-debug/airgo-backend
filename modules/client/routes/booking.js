@@ -19,6 +19,7 @@ const { stayPrice } = require('../../../utils/stayPricing');
 const { bookingAccess } = require('../../../utils/bookingAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
+const { PIN_PROTECTED_STATUSES, sendPinError, verifyDisbursementPin } = require('../../../utils/disbursementPin');
 
 let ioInstance = null;
 
@@ -372,17 +373,8 @@ const autoCompleteActiveTrips = async () => {
             for (let booking of expiredTrips) {
                 try {
                     console.log(`🔄 Auto-completing expired trip ${booking._id}`);
-                    if (booking.paymentReference) {
-                        try {
-                            await initiatePaystackPayout(booking);
-                            booking.status = 'Completed & Disbursed';
-                        } catch (payoutErr) {
-                            console.error(`Paystack payout failed for auto-completed booking ${booking._id}:`, payoutErr.message);
-                            booking.status = 'Completed';
-                        }
-                    } else {
-                        booking.status = 'Completed';
-                    }
+                    // Paid car hire waits for an admin to approve the payout (with their PIN); nothing is sent automatically.
+                    booking.status = booking.paymentReference ? 'Completed & Awaiting Disbursement' : 'Completed';
                     await booking.save();
                     broadcastBookingUpdate(null, booking);
                     console.log(`✅ Auto-completed trip ${booking._id}`);
@@ -464,15 +456,8 @@ const autoCompleteHotelBookings = async () => {
             for (let booking of expiredBookings) {
                 try {
                     console.log(`🏨 Auto-completing expired hotel booking ${booking._id}`);
-                    try {
-                        if (booking.partnerId) {
-                            await initiatePaystackPayout(booking);
-                        }
-                        booking.status = 'Completed & Disbursed';
-                    } catch (payoutErr) {
-                        console.error(`Paystack payout failed for auto-completed hotel booking ${booking._id}:`, payoutErr.message);
-                        booking.status = 'Completed';
-                    }
+                    // The stay is over; the host's payout now waits for an admin to approve it (with their PIN).
+                    booking.status = 'Completed & Awaiting Disbursement';
                     await booking.save();
                     broadcastBookingUpdate(null, booking);
                     console.log(`✅ Auto-completed hotel booking ${booking._id}`);
@@ -1831,6 +1816,26 @@ router.put('/:id/status', async (req, res) => {
             }
         }
 
+        // Approving or sending a payout moves money: admin only, on a paid escrow booking, once, with the PIN.
+        if (PIN_PROTECTED_STATUSES.includes(status)) {
+            const directPay = Boolean(booking.rideRequestId) || ['taxi_ride', 'package_delivery'].includes(booking.itemId);
+            if (directPay) {
+                return res.status(409).json({ message: "Rides and deliveries are paid to the driver directly. There is nothing to disburse." });
+            }
+            if (['Pending Escrow', 'Accepted', 'Cancelled', 'Archived'].includes(booking.status)) {
+                return res.status(409).json({ message: `This booking is ${booking.status}. Only paid bookings can be disbursed.` });
+            }
+            if (['Paid Out', 'Completed & Disbursed'].includes(booking.status)) {
+                return res.status(409).json({ message: "This booking has already been paid out." });
+            }
+            try {
+                await verifyDisbursementPin(authUser._id, req.body.disbursementPin, { action: 'booking_status', bookingId: booking._id.toString(), status });
+            } catch (pinError) {
+                if (sendPinError(res, pinError)) return;
+                throw pinError;
+            }
+        }
+
         const oldStatus = booking.status;
         if (status === 'Paid' || status === 'Paid - Escrow Secured') {
             if (!paymentReference) {
@@ -1876,6 +1881,10 @@ router.put('/:id/status', async (req, res) => {
                 console.error(`Paystack payout failed for booking ${booking._id}:`, payoutErr.message);
                 return res.status(400).json({ message: `Payout transfer failed: ${payoutErr.message}` });
             }
+            await TripPayment.updateMany(
+                { tripId: booking._id, payoutStatus: { $in: ['pending', 'failed'] } },
+                { $set: { payoutStatus: 'processing', paymentStatus: 'released', payoutReleasedAt: new Date() } }
+            ).catch(err => console.error(`Could not update trip payment for booking ${booking._id}:`, err.message));
         }
 
         booking.status = status;

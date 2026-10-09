@@ -14,6 +14,7 @@ const axios = require('axios');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 const { sendPushNotification } = require('../../../utils/firebase');
+const { REQUEST_RADIUS_OPTIONS_KM, parseRequestRadius, requestRadiusKm } = require('../../../utils/requestRadius');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
@@ -209,6 +210,22 @@ router.put('/availability', async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ message: 'Could not update driver availability.', error: error.message });
+    }
+});
+
+// The distance from a pickup within which this driver or rider gets new requests and alerts.
+router.get('/request-radius', async (req, res) => {
+    res.json({ requestRadiusKm: requestRadiusKm(req.user), options: REQUEST_RADIUS_OPTIONS_KM });
+});
+
+router.put('/request-radius', async (req, res) => {
+    try {
+        const km = parseRequestRadius(req.body?.requestRadiusKm);
+        if (km === null) return res.status(400).json({ message: 'Choose a distance between 1 and 20 km.' });
+        await User.updateOne({ _id: req.user._id }, { $set: { requestRadiusKm: km } });
+        res.json({ message: `You'll get requests within ${km} km.`, requestRadiusKm: km, options: REQUEST_RADIUS_OPTIONS_KM });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not save your request distance.' });
     }
 });
 
