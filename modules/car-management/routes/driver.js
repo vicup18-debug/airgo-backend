@@ -4,6 +4,7 @@ const User = require('../../../models/user');
 const Car = require('../../../models/cars');
 const DriverProfile = require('../../../models/driverProfile');
 const Booking = require('../../../models/booking');
+const RideRequest = require('../../../models/rideRequest');
 const TripPayment = require('../../../models/tripPayment');
 const Message = require('../../../models/message');
 const Rating = require('../../../models/rating');
@@ -268,6 +269,12 @@ router.get('/trips/active', async (req, res) => {
     try {
         const trip = await Booking.findOne({ driverId: String(req.user._id), itemType: 'car', status: { $in: ACTIVE_STATUSES } })
             .sort({ updatedAt: -1 }).lean();
+        // Once a delivery is agreed, the rider needs the package and recipient details to complete it.
+        const agreed = trip && !['Pending Partner', 'Pending Client', 'Rejected'].includes(trip.offerStatus);
+        if (agreed && trip.rideRequestId && trip.itemId === 'package_delivery') {
+            const request = await RideRequest.findById(trip.rideRequestId).select('deliveryDetails').lean().catch(() => null);
+            if (request?.deliveryDetails) trip.delivery = request.deliveryDetails;
+        }
         res.json({ trip: trip || null });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the active trip.', error: error.message });

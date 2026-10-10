@@ -192,3 +192,16 @@ test('a payment that lands after the booking was cancelled is refunded and not c
     assert.equal(calls.refunds[0].body.transaction, 'AGO-A');
   } finally { restore(); }
 });
+
+test('riders bidding on a delivery do not see the recipient contact details', () => {
+    const { requestForDrivers } = require('../services/socketAccess');
+    const shown = requestForDrivers({
+        clientName: 'Ada Obi', clientPhone: '08011111111', userId: 'u1',
+        deliveryDetails: { packageSize: 'Small', fragile: true, recipientName: 'Chidi', recipientPhone: '08022222222', payer: 'dropoff' }
+    });
+    assert.equal(shown.deliveryDetails.packageSize, 'Small');
+    assert.equal(shown.deliveryDetails.payer, 'dropoff');
+    assert.equal(shown.deliveryDetails.recipientName, undefined);
+    assert.equal(shown.deliveryDetails.recipientPhone, undefined);
+    assert.equal(shown.clientPhone, undefined);
+});

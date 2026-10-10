@@ -384,7 +384,9 @@ router.get('/:id', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. You cannot view this request." });
         }
 
-        res.status(200).json(rideRequest);
+        // Drivers see the request without the customer's or recipient's contact details.
+        const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
+        res.status(200).json(ownsRequest || isAdmin ? rideRequest : requestForDrivers(rideRequest));
     } catch (error) {
         console.error("Error fetching ride request:", error);
         res.status(500).json({ message: "Error fetching ride request" });
