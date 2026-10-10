@@ -103,6 +103,10 @@ const bookingSchema = new mongoose.Schema({
     },
     offeredPrice: { type: String },
     counterPrice: { type: String },
+    // Rides and deliveries: counters each side has used (max 2) and when the price last changed.
+    clientCounterCount: { type: Number, default: 0 },
+    driverCounterCount: { type: Number, default: 0 },
+    negotiationUpdatedAt: { type: Date },
 
     // 🟢 COUPON & BIDDING SYSTEM
     couponCode: { type: String },

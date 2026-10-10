@@ -10,6 +10,7 @@ const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
 const { requestRadiusKm } = require('../../../utils/requestRadius');
+const { CUSTOMER_REPLY_WINDOW_MS, expiredCustomerReplyQuery } = require('../../../utils/negotiation');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
@@ -383,7 +384,9 @@ router.get('/:id', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. You cannot view this request." });
         }
 
-        res.status(200).json(rideRequest);
+        // Drivers see the request without the customer's or recipient's contact details.
+        const isAdmin = ['admin', 'superadmin'].includes(authUser.role);
+        res.status(200).json(ownsRequest || isAdmin ? rideRequest : requestForDrivers(rideRequest));
     } catch (error) {
         console.error("Error fetching ride request:", error);
         res.status(500).json({ message: "Error fetching ride request" });
@@ -774,7 +777,10 @@ router.put('/:id/select-driver', async (req, res) => {
             travelScope: rideRequest.travelScope,
             city: rideRequest.city || '',
             isOffer,
-            offerStatus
+            offerStatus,
+            // Picking a bid with a different price is the customer's first counter-offer.
+            clientCounterCount: counterFare ? 1 : 0,
+            negotiationUpdatedAt: new Date()
         });
 
         const savedBooking = await newBooking.save();
@@ -905,6 +911,32 @@ router.put('/:id/cancel', async (req, res) => {
 
 const autoCancelPendingRideRequests = async () => {
     try {
+        // A driver's or rider's price the customer has not answered in 10 minutes is cancelled.
+        const unanswered = await Booking.find(expiredCustomerReplyQuery()).limit(100);
+        for (const booking of unanswered) {
+            booking.offerStatus = 'Rejected';
+            booking.status = 'Cancelled';
+            const saved = await booking.save().then(() => true).catch(err => {
+                console.error(`Could not expire unanswered offer ${booking._id}:`, err.message);
+                return false;
+            });
+            if (!saved) continue;
+            if (ioInstance) ioInstance.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
+            const isDelivery = booking.itemId === 'package_delivery';
+            sendPushNotification(String(booking.driverId || booking.partnerId), 'Offer cancelled', `The customer did not answer your ${isDelivery ? 'delivery' : 'ride'} price within 10 minutes, so it was cancelled. You can take new requests.`, {
+                bookingId: String(booking._id), type: 'offer_expired', targetApp: 'vehicle', click_action: '/driver'
+            }).catch(() => undefined);
+            sendPushNotification(String(booking.userId), 'Offer expired', `You did not answer ${booking.driverName ? `${booking.driverName}'s` : 'the'} price within 10 minutes, so it was cancelled. Request again to get new prices.`, {
+                bookingId: String(booking._id), type: 'offer_expired', requestType: isDelivery ? 'delivery' : 'ride', targetApp: 'client'
+            }).catch(() => undefined);
+        }
+
+        // Bids on open requests that the customer has not picked within 10 minutes drop off.
+        await RideRequest.updateMany(
+            { status: { $in: ['pending', 'Pending'] }, 'driverOffers.createdAt': { $lt: new Date(Date.now() - CUSTOMER_REPLY_WINDOW_MS) } },
+            { $pull: { driverOffers: { createdAt: { $lt: new Date(Date.now() - CUSTOMER_REPLY_WINDOW_MS) } } } }
+        ).catch(err => console.error('Could not expire old bids:', err.message));
+
         // Price negotiations nobody answered: cancel them so they stop blocking new requests.
         const staleNegotiations = await Booking.find({
             itemType: 'car', rideRequestId: { $exists: true, $ne: '' },

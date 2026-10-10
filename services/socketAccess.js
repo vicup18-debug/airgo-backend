@@ -100,6 +100,12 @@ function requestForDrivers(doc) {
     delete plain.clientEmail;
     delete plain.clientPhone;
     delete plain.userId;
+    // Riders only get the recipient's name and phone once their delivery is confirmed (see driver /trips/active).
+    if (plain.deliveryDetails) {
+        plain.deliveryDetails = { ...plain.deliveryDetails };
+        delete plain.deliveryDetails.recipientName;
+        delete plain.deliveryDetails.recipientPhone;
+    }
     if (plain.clientName) {
         const [first, last] = String(plain.clientName).trim().split(/\s+/);
         plain.clientName = last ? `${first} ${last.charAt(0)}.` : first;

@@ -20,6 +20,7 @@ const { bookingAccess } = require('../../../utils/bookingAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
 const { PIN_PROTECTED_STATUSES, sendPinError, verifyDisbursementPin } = require('../../../utils/disbursementPin');
+const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
 
 let ioInstance = null;
 
@@ -2603,20 +2604,26 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
     // The customer may answer an owner's price with their own; it always goes back to the owner.
     if (actor === 'client' && (offerStatus === 'Pending Partner' || counterPrice !== undefined)) {
         if (booking.offerStatus !== 'Pending Client') return 'There is no owner price to counter.';
+        const limitReason = counterBlockReason(booking, 'client');
+        if (limitReason) return limitReason;
         const amount = offerAmount(counterPrice);
         if (!amount) return 'A valid counter price is required.';
         booking.offeredPrice = String(amount);
         setOfferPrice(booking, amount);
         booking.offerStatus = 'Pending Partner';
+        recordCounter(booking, 'client');
         return null;
     }
     if (actor === 'partner' && (offerStatus === 'Pending Client' || counterPrice !== undefined)) {
         if (!open) return 'There is no open offer to counter.';
+        const limitReason = counterBlockReason(booking, 'driver');
+        if (limitReason) return limitReason;
         const amount = offerAmount(counterPrice);
         if (!amount) return 'A valid counter price is required.';
         booking.counterPrice = String(amount);
         setOfferPrice(booking, amount);
         booking.offerStatus = 'Pending Client';
+        recordCounter(booking, 'driver');
         return null;
     }
     return 'Unsupported offer change.';
