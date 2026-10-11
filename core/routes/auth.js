@@ -1227,4 +1227,7 @@ router.delete('/account', async (req, res) => {
     }
 });
 
+// Other admin routes (the disbursement PIN code) send email through the same mailer.
+router.sendMailWithPreview = sendMailWithPreview;
+
 module.exports = router;

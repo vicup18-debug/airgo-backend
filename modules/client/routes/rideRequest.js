@@ -589,12 +589,15 @@ router.post('/:id/accept', async (req, res) => {
         const commissionAmount = Math.round(grossPrice * 0.11);
         const netPayout = grossPrice - commissionAmount;
 
+        // A rider taking a delivery at the customer's price must create a delivery, not a taxi ride,
+        // or the rider never gets the package and recipient details.
+        const isDeliveryRequest = rideRequest.requestType === 'delivery';
         const newBooking = new Booking({
             userId: rideRequest.userId,
-            itemId: 'taxi_ride', // placeholder ID
+            itemId: isDeliveryRequest ? 'package_delivery' : 'taxi_ride',
             rideRequestId: rideRequest._id.toString(),
             ridePaymentMethod: rideRequest.paymentMethod || 'Cash',
-            itemName: `Taxi Ride: ${fromShort} ➔ ${toShort}`,
+            itemName: `${isDeliveryRequest ? 'Package Delivery' : 'Taxi Ride'}: ${fromShort} ➔ ${toShort}`,
             itemType: 'car',
             partnerId: partnerId,
             partnerName: partnerName,

@@ -8,6 +8,7 @@ const {
     MAX_ATTEMPTS,
     PIN_PROTECTED_STATUSES,
     isWeakPin,
+    issuePinEmailCode,
     setDisbursementPin,
     verifyDisbursementPin
 } = require('../utils/disbursementPin');
@@ -88,5 +89,21 @@ test('wrong PINs count down, then lock disbursements', async () => {
         // Locked: even the right PIN is refused until the lock ends.
         await assert.rejects(verifyDisbursementPin(adminId, '583920'), errorCode('PIN_LOCKED'));
         assert.ok(db.logs.some(entry => entry.action === 'DISBURSEMENT_PIN_LOCKED'));
+    } finally { db.restore(); }
+});
+
+test('an admin who signs in with Google can set the PIN with an emailed code', async () => {
+    const record = { _id: adminId, role: 'admin', email: 'admin@airgo.ng', password: await bcrypt.hash('unknown-google-password', 4) };
+    const db = fakeAdmin(record);
+    try {
+        const { code } = await issuePinEmailCode(adminId);
+        assert.match(code, /^\d{6}$/);
+        await assert.rejects(issuePinEmailCode(adminId), error => error.code === 'CODE_TOO_SOON');
+        await assert.rejects(setDisbursementPin(adminId, { emailCode: code === '000000' ? '111111' : '000000', newPin: '583920' }), error => error.code === 'CODE_INVALID');
+        await setDisbursementPin(adminId, { emailCode: code, newPin: '583920' }).catch(error => {
+            // pinStatus reads with .lean(); the fake only covers .select(), so only that final read may fail.
+            if (error.code) throw error;
+        });
+        assert.ok(await bcrypt.compare('583920', record.disbursementPinHash));
     } finally { db.restore(); }
 });

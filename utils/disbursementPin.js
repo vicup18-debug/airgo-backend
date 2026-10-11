@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const User = require('../models/user');
 const AuditLog = require('../models/auditLog');
 
@@ -55,19 +56,67 @@ async function pinStatus(userId) {
     };
 }
 
-/** Sets or changes the PIN. Always needs the account password, so a hijacked session alone cannot. */
-async function setDisbursementPin(userId, { password, newPin }) {
+const EMAIL_CODE_MINUTES = 10;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const EMAIL_CODE_RESEND_SECONDS = 60;
+
+/**
+ * Creates a one-time 6-digit code that proves the admin can read their account email. Admins who sign in
+ * with Google have no password they know, so they set or change the PIN with this code instead.
+ */
+async function issuePinEmailCode(userId, now = new Date()) {
+    const user = await User.findById(userId).select('+disbursementPinCodeSentAt name email role');
+    if (!user) throw new PinError(404, 'USER_NOT_FOUND', 'Account not found.');
+    if (user.disbursementPinCodeSentAt && now - new Date(user.disbursementPinCodeSentAt) < EMAIL_CODE_RESEND_SECONDS * 1000) {
+        throw new PinError(429, 'CODE_TOO_SOON', 'A code was just sent. Check your email, or wait a minute to ask for another.');
+    }
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    await User.updateOne({ _id: user._id }, {
+        $set: {
+            disbursementPinCodeHash: await bcrypt.hash(code, 10),
+            disbursementPinCodeExpires: new Date(now.getTime() + EMAIL_CODE_MINUTES * 60 * 1000),
+            disbursementPinCodeAttempts: 0,
+            disbursementPinCodeSentAt: now
+        }
+    });
+    return { code, email: user.email, name: user.name, minutes: EMAIL_CODE_MINUTES };
+}
+
+async function checkEmailCode(user, emailCode) {
+    const entered = String(emailCode).replace(/\D/g, '');
+    const usable = user.disbursementPinCodeHash && user.disbursementPinCodeExpires && new Date(user.disbursementPinCodeExpires) > new Date()
+        && (user.disbursementPinCodeAttempts || 0) < EMAIL_CODE_MAX_ATTEMPTS;
+    if (!usable) throw new PinError(403, 'CODE_EXPIRED', 'That code has expired. Ask for a new one.');
+    if (entered.length === 6 && await bcrypt.compare(entered, user.disbursementPinCodeHash)) {
+        await User.updateOne({ _id: user._id }, { $unset: { disbursementPinCodeHash: 1, disbursementPinCodeExpires: 1, disbursementPinCodeAttempts: 1 } });
+        return;
+    }
+    await User.updateOne({ _id: user._id }, { $inc: { disbursementPinCodeAttempts: 1 } });
+    await logPinEvent(user, 'DISBURSEMENT_PIN_FAILED', { reason: 'wrong email code while setting PIN' });
+    throw new PinError(403, 'CODE_INVALID', 'That code is not correct. Check the latest email from Airgo.');
+}
+
+/**
+ * Sets or changes the PIN. Needs the account password or a code emailed to the admin, so a hijacked
+ * session alone cannot do it.
+ */
+async function setDisbursementPin(userId, { password, emailCode, newPin }) {
     const pin = String(newPin ?? '');
     if (!PIN_PATTERN.test(pin)) throw new PinError(400, 'PIN_FORMAT', 'The PIN must be exactly 6 digits.');
     if (isWeakPin(pin)) throw new PinError(400, 'PIN_WEAK', 'Choose a PIN that is not repeated or sequential digits.');
-    if (!password) throw new PinError(400, 'PASSWORD_REQUIRED', 'Enter your account password to set the PIN.');
+    if (!password && !emailCode) throw new PinError(400, 'PASSWORD_REQUIRED', 'Enter your account password, or use a code from your email.');
 
-    const user = await User.findById(userId).select('password +disbursementPinHash name email role');
+    const user = await User.findById(userId)
+        .select('password +disbursementPinHash +disbursementPinCodeHash +disbursementPinCodeExpires +disbursementPinCodeAttempts name email role');
     if (!user) throw new PinError(404, 'USER_NOT_FOUND', 'Account not found.');
-    const passwordOk = user.password ? await bcrypt.compare(String(password), user.password) : false;
-    if (!passwordOk) {
-        await logPinEvent(user, 'DISBURSEMENT_PIN_FAILED', { reason: 'wrong password while setting PIN' });
-        throw new PinError(403, 'PASSWORD_INVALID', 'That password is not correct.');
+    if (emailCode) {
+        await checkEmailCode(user, emailCode);
+    } else {
+        const passwordOk = user.password ? await bcrypt.compare(String(password), user.password) : false;
+        if (!passwordOk) {
+            await logPinEvent(user, 'DISBURSEMENT_PIN_FAILED', { reason: 'wrong password while setting PIN' });
+            throw new PinError(403, 'PASSWORD_INVALID', "That password is not correct. If you sign in with Google, use 'Email me a code' instead.");
+        }
     }
 
     const changed = Boolean(user.disbursementPinHash);
@@ -148,6 +197,7 @@ module.exports = {
     PIN_PROTECTED_STATUSES,
     PinError,
     isWeakPin,
+    issuePinEmailCode,
     logPinEvent,
     pinStatus,
     requireDisbursementPin,
