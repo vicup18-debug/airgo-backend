@@ -209,14 +209,29 @@ router.post('/', authMiddleware, vehicleManagerAccess, async (req, res) => {
 });
 
 // 🟢 GET UNAPPROVED CARS (Superadmin Dashboard)
-router.get('/unapproved/all', authMiddleware, superadminMiddleware, async (req, res) => {
+// Each car comes with its owner, so the admin can check who listed it before approving.
+async function unapprovedCars(req, res) {
     try {
-        const cars = await Car.find({ isApproved: false }).lean();
-        res.status(200).json(cars);
+        const cars = await Car.find({ isApproved: false }).sort({ createdAt: -1 }).lean();
+        const ownerIds = [...new Set(cars.map(car => car.partnerId).filter(id => /^[a-f\d]{24}$/i.test(String(id))))];
+        const owners = await User.find({ _id: { $in: ownerIds } }).select('name email phoneNumber businessName').lean();
+        const ownerById = new Map(owners.map(owner => [String(owner._id), owner]));
+        res.status(200).json(cars.map(car => {
+            const owner = ownerById.get(String(car.partnerId));
+            return {
+                ...car,
+                owner: owner ? {
+                    id: String(owner._id), name: owner.name, email: owner.email,
+                    phone: owner.phoneNumber || '', businessName: owner.businessName || ''
+                } : null
+            };
+        }));
     } catch (error) {
         res.status(500).json({ message: "Error fetching unapproved cars", error: error.message });
     }
-});
+}
+router.get('/unapproved', authMiddleware, superadminMiddleware, unapprovedCars);
+router.get('/unapproved/all', authMiddleware, superadminMiddleware, unapprovedCars);
 
 // 🟢 APPROVE A CAR (Superadmin Dashboard)
 router.put('/:id/approve', authMiddleware, superadminMiddleware, async (req, res) => {

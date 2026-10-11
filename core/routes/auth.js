@@ -8,6 +8,9 @@ const { OAuth2Client } = require('google-auth-library');
 const User = require('../../models/user');
 const AppMembership = require('../../models/appMembership');
 const PropertyPartnerProfile = require('../../models/propertyPartnerProfile');
+const VehiclePartnerProfile = require('../../models/vehiclePartnerProfile');
+const DriverProfile = require('../../models/driverProfile');
+const { applicationDocuments, registeredVehicleOf } = require('../../utils/applicationDocuments');
 const fs = require('fs');
 const path = require('path');
 const { authMiddleware, superadminMiddleware, hotelPartnerMiddleware, accountOwnerOrAdminMiddleware } = require('../../middleware/auth');
@@ -660,10 +663,23 @@ router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) =
             User.find({ role: { $in: ['partner', 'driver'] } }).select('-password').sort({ createdAt: -1 }).lean(),
             AppMembership.find({ app: { $in: ['vehicle', 'property'] } }).populate('userId', '-password').sort({ createdAt: -1 }).lean()
         ]);
+        // Everything each applicant uploaded at sign-up lives on their role profile, not the user record.
+        const membershipIds = memberships.map(item => item._id);
+        const [vehicleProfiles, driverProfiles, propertyProfiles] = await Promise.all([
+            VehiclePartnerProfile.find({ membershipId: { $in: membershipIds } }).lean(),
+            DriverProfile.find({ membershipId: { $in: membershipIds } }).lean(),
+            PropertyPartnerProfile.find({ membershipId: { $in: membershipIds } }).lean()
+        ]);
+        const profileByMembership = new Map();
+        for (const profile of [...vehicleProfiles, ...driverProfiles, ...propertyProfiles]) {
+            profileByMembership.set(String(profile.membershipId), profile);
+        }
+
         const represented = new Set();
         const applications = memberships.filter(item => item.userId).map(item => {
             represented.add(`${item.userId._id}:${item.app}`);
             const effective = compatibleRole(item, item.userId);
+            const profile = profileByMembership.get(String(item._id)) || {};
             return {
                 ...item.userId,
                 ...effective,
@@ -671,12 +687,20 @@ router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) =
                 membershipRole: item.role,
                 membershipStatus: item.status,
                 app: item.app,
-                isApproved: item.status === 'approved'
+                isApproved: item.status === 'approved',
+                businessName: profile.businessName || item.userId.businessName,
+                businessAddress: profile.businessAddress || item.userId.businessAddress,
+                cacNumber: profile.cacNumber || item.userId.cacNumber,
+                licenseNumber: profile.licenseNumber || '',
+                registeredVehicle: registeredVehicleOf(profile),
+                documents: applicationDocuments(item.userId, profile)
             };
         });
         for (const user of legacyUsers) {
             const app = ['hotel', 'apartment'].includes(user.partnerType) ? 'property' : 'vehicle';
-            if (!represented.has(`${user._id}:${app}`)) applications.push(user);
+            if (!represented.has(`${user._id}:${app}`)) {
+                applications.push({ ...user, documents: applicationDocuments(user, {}), registeredVehicle: null });
+            }
         }
         res.status(200).json(applications);
     } catch (error) {

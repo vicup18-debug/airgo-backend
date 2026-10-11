@@ -17,6 +17,7 @@ const { saveRegistrationDocument } = require('../../../utils/registrationDocumen
 const { sendPushNotification } = require('../../../utils/firebase');
 const { REQUEST_RADIUS_OPTIONS_KM, parseRequestRadius, requestRadiusKm } = require('../../../utils/requestRadius');
 const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
+const { hireAssignment, hireSchedule } = require('../../../utils/hireDriver');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
@@ -82,13 +83,15 @@ async function earningsFor(driverId, start = null) {
 
 router.get('/me', async (req, res) => {
     try {
-        const [vehicle, profile, rating] = await Promise.all([
+        const [vehicle, profile, rating, hire] = await Promise.all([
             Car.findOne({ driverId: String(req.user._id) }).lean(),
             DriverProfile.findOne({ userId: req.user._id }).select('vehicle licenseNumber licenseDocumentUrl identityDocumentUrl').lean(),
-            ratingSummary(req.user._id)
+            ratingSummary(req.user._id),
+            hireAssignment(req.user._id)
         ]);
         res.json({
             driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating,
+            hireDriver: Boolean(hire), owner: hire?.owner || null,
             documents: {
                 licenseNumber: profile?.licenseNumber || '',
                 licenseUrl: profile?.licenseDocumentUrl || req.user.driversLicenseUrl || '',
@@ -160,8 +163,10 @@ router.get('/dashboard', async (req, res) => {
             earningsFor(req.user._id, today),
             earningsFor(req.user._id)
         ]);
+        const hire = await hireAssignment(req.user._id);
         res.json({
             driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating,
+            hireDriver: Boolean(hire), owner: hire?.owner || null,
             availability: {
                 isOnline: req.user.isOnline === true,
                 onlineSince: req.user.onlineSince || null,
@@ -181,12 +186,40 @@ router.get('/dashboard', async (req, res) => {
     }
 });
 
+// Car-hire drivers: the car they drive, its owner, and the hires booked on it.
+router.get('/hires', async (req, res) => {
+    try {
+        const hire = await hireAssignment(req.user._id);
+        if (!hire) return res.status(404).json({ code: 'NOT_HIRE_DRIVER', message: 'No car-hire vehicle is assigned to you.' });
+        // A car-hire driver never takes ride requests, so make sure they are not left online for them.
+        if (req.user.isOnline) await User.updateOne({ _id: req.user._id }, { $set: { isOnline: false }, $unset: { onlineSince: 1 } });
+        const { car, owner } = hire;
+        const schedule = await hireSchedule(car);
+        res.json({
+            car: {
+                id: String(car._id), name: car.name, type: car.type, plate: car.vehicleNumber || '',
+                photo: car.image || car.images?.[0] || '', location: car.location || '', approved: car.isApproved === true
+            },
+            owner,
+            ...schedule
+        });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load your hires.', error: error.message });
+    }
+});
+
 router.put('/availability', async (req, res) => {
     try {
         if (typeof req.body.isOnline !== 'boolean') return res.status(400).json({ message: 'isOnline must be a boolean.' });
         const now = new Date();
         const driver = await User.findById(req.user._id);
         if (!driver) return res.status(404).json({ message: 'Driver not found.' });
+        if (req.body.isOnline && await hireAssignment(driver._id)) {
+            return res.status(403).json({
+                code: 'HIRE_DRIVER',
+                message: 'You drive a car-hire vehicle, so you get hires from the car owner instead of ride requests.'
+            });
+        }
         if (req.body.isOnline && !canGoOnline(driver)) {
             return res.status(402).json({
                 code: 'LOW_WALLET_BALANCE',
