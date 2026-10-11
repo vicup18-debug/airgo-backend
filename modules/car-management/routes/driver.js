@@ -267,8 +267,11 @@ router.delete('/fcm-token', async (req, res) => {
 
 router.get('/trips/active', async (req, res) => {
     try {
-        const trip = await Booking.findOne({ driverId: String(req.user._id), itemType: 'car', status: { $in: ACTIVE_STATUSES } })
-            .sort({ updatedAt: -1 }).lean();
+        // The confirmed trip, never a price still being negotiated (that one lives in the Fare offers card).
+        const trip = await Booking.findOne({
+            driverId: String(req.user._id), itemType: 'car', status: { $in: ACTIVE_STATUSES },
+            offerStatus: { $nin: [...NEGOTIATING, 'Rejected'] }
+        }).sort({ updatedAt: -1 }).lean();
         // Once a delivery is agreed, the rider needs the package and recipient details to complete it.
         const agreed = trip && !['Pending Partner', 'Pending Client', 'Rejected'].includes(trip.offerStatus);
         // (Deliveries a rider accepted at the customer's price used to be saved as taxi rides, so check the request.)

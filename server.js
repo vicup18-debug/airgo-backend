@@ -107,6 +107,15 @@ app.use('/images', express.static(path.join(__dirname, 'public/images')));
 app.use('/uploads', express.static(path.join(__dirname, 'public/uploads')));
 
 // Root Health Check
+// Which code is live: Render sets RENDER_GIT_COMMIT on every deploy. Open /api/version in a browser to check.
+app.get('/api/version', (req, res) => {
+    res.json({
+        commit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
+        branch: process.env.RENDER_GIT_BRANCH || 'unknown',
+        features: ['negotiation-limits', 'delivery-recipient-details', 'pin-email-code']
+    });
+});
+
 app.get('/', (req, res) => {
     res.send('Airgo Engine is running perfectly on Production!');
 });
