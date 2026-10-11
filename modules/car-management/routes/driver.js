@@ -271,9 +271,13 @@ router.get('/trips/active', async (req, res) => {
             .sort({ updatedAt: -1 }).lean();
         // Once a delivery is agreed, the rider needs the package and recipient details to complete it.
         const agreed = trip && !['Pending Partner', 'Pending Client', 'Rejected'].includes(trip.offerStatus);
-        if (agreed && trip.rideRequestId && trip.itemId === 'package_delivery') {
-            const request = await RideRequest.findById(trip.rideRequestId).select('deliveryDetails').lean().catch(() => null);
-            if (request?.deliveryDetails) trip.delivery = request.deliveryDetails;
+        // (Deliveries a rider accepted at the customer's price used to be saved as taxi rides, so check the request.)
+        if (agreed && trip.rideRequestId) {
+            const request = await RideRequest.findById(trip.rideRequestId).select('requestType deliveryDetails').lean().catch(() => null);
+            if (request?.requestType === 'delivery') {
+                trip.delivery = request.deliveryDetails || {};
+                trip.itemId = 'package_delivery';
+            }
         }
         res.json({ trip: trip || null });
     } catch (error) {

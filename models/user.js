@@ -36,6 +36,11 @@ const userSchema = new mongoose.Schema({
     disbursementPinSetAt: { type: Date },
     disbursementPinFailures: { type: Number, default: 0, select: false },
     disbursementPinLockedUntil: { type: Date },
+    // One-time email code that can stand in for the password when setting the PIN (Google sign-in admins).
+    disbursementPinCodeHash: { type: String, select: false },
+    disbursementPinCodeExpires: { type: Date, select: false },
+    disbursementPinCodeAttempts: { type: Number, default: 0, select: false },
+    disbursementPinCodeSentAt: { type: Date, select: false },
     city: { type: String, default: '' },
 
     partnerType: {
