@@ -7,7 +7,7 @@ const AppMembership = require('../models/appMembership');
  * the owner's driver simply drives the booked car. Those drivers have no wallet, no Airgo
  * commission and no ride requests; they see the hires booked on the car they drive.
  *
- * A driver is a car-hire driver when the car assigned to them belongs to a car-hire partner.
+ * Who counts as a car-hire driver is decided by hireAssignment below.
  */
 const HIRE_SCHEDULE_STATUSES = [
     'Accepted', 'Paid - Escrow Secured', 'Paid', 'Confirmed', 'Approved for Disbursement',
@@ -15,21 +15,34 @@ const HIRE_SCHEDULE_STATUSES = [
 ];
 const HIRE_DONE_STATUSES = ['Completed', 'Trip Ended', 'Completed & Awaiting Disbursement', 'Completed & Disbursed', 'Paid Out', 'Cancelled'];
 
+/**
+ * The owner only counts as a car-hire partner when they signed up for car hire in the Airgo Drive
+ * app (a stored car-hire-partner membership). Older web partners with partnerType "car" also run
+ * taxi and dispatch fleets, so their drivers keep the normal driver app with its wallet.
+ */
 async function isCarHireOwner(ownerId) {
     if (!/^[a-f\d]{24}$/i.test(String(ownerId || ''))) return null;
-    const owner = await User.findById(ownerId).select('name phoneNumber email businessName role partnerType').lean();
-    if (!owner) return null;
-    if (owner.role === 'partner' && owner.partnerType === 'car') return owner;
-    const membership = await AppMembership.exists({ userId: owner._id, app: 'vehicle', role: 'car-hire-partner' });
-    return membership ? owner : null;
+    const membership = await AppMembership.exists({ userId: ownerId, app: 'vehicle', role: 'car-hire-partner' });
+    if (!membership) return null;
+    return User.findById(ownerId).select('name phoneNumber email businessName').lean();
 }
 
-/** The hire car this driver drives and its owner, or null for ride drivers. */
+/**
+ * The hire car this driver drives and its owner, or null for everyone else.
+ * Only drivers whose Airgo Drive account was created by a car-hire owner adding them to a car are
+ * car-hire drivers. Drivers and dispatch riders who signed up themselves always keep their wallet,
+ * even if they are also put on a car.
+ */
 async function hireAssignment(driverId) {
-    const car = await Car.findOne({ driverId: String(driverId) }).lean();
-    if (!car) return null;
-    const owner = await isCarHireOwner(car.partnerId);
-    if (!owner) return null;
+    const driverMembership = await AppMembership.findOne({ userId: driverId, app: 'vehicle', role: 'driver' })
+        .select('metadata').lean();
+    const ownerId = driverMembership?.metadata?.assignedByPartnerId;
+    if (!ownerId) return null;
+    const [car, owner] = await Promise.all([
+        Car.findOne({ driverId: String(driverId), partnerId: String(ownerId) }).lean(),
+        isCarHireOwner(ownerId)
+    ]);
+    if (!car || !owner) return null;
     return {
         car,
         owner: {
