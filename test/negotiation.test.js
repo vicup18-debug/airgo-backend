@@ -17,8 +17,10 @@ test('each side gets two counter-offers on a ride or delivery, then only accept 
     assert.ok(booking.negotiationUpdatedAt instanceof Date);
 });
 
-test('car hire and stays keep unlimited counters', () => {
-    assert.equal(counterBlockReason({ clientCounterCount: 9 }, 'client'), null);
+test('stays keep unlimited counters, while car hire offer bookings enforce limits', () => {
+    assert.equal(counterBlockReason({ itemType: 'room', clientCounterCount: 9 }, 'client'), null);
+    const carHire = { itemType: 'car', isOffer: true, clientCounterCount: 2 };
+    assert.match(counterBlockReason(carHire, 'client'), /both of your counter-offers/);
 });
 
 test('a price waiting on the customer cancels after 10 minutes', () => {
@@ -28,5 +30,6 @@ test('a price waiting on the customer cancels after 10 minutes', () => {
     assert.equal(customerReplyDeadline({ ...booking, offerStatus: 'Pending Partner' }), null);
     const query = expiredCustomerReplyQuery(new Date(sent.getTime() + CUSTOMER_REPLY_WINDOW_MS + 1000));
     assert.equal(query.offerStatus, 'Pending Client');
-    assert.ok(query.$or[0].negotiationUpdatedAt.$lt > sent);
+    const cutoff = query.$and?.[0]?.$or?.[0]?.negotiationUpdatedAt?.$lt;
+    assert.ok(cutoff > sent);
 });
