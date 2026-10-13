@@ -65,6 +65,7 @@ const broadcastBookingUpdate = (req, booking) => {
             }
             if (booking.partnerId) {
                 io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
+                io.to(`partner_${booking.partnerId}`).emit('new_hire_request', booking);
             }
             if (booking.driverId) {
                 io.to(booking.driverId.toString()).emit('booking_updated', booking);
@@ -159,7 +160,7 @@ const broadcastBookingUpdate = (req, booking) => {
                             { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/driver' }
                         );
                     }
-                } else if (offerStatus === 'Accepted' && status === 'Pending Escrow') {
+                } else if (offerStatus === 'Accepted' && (status === 'Pending Escrow' || status === 'Accepted')) {
                     // Driver/owner accepted the client's counter-offer — notify the client to pay
                     await sendPushNotification(
                         booking.userId,
@@ -177,21 +178,61 @@ const broadcastBookingUpdate = (req, booking) => {
                     );
                 } else if (offerStatus === 'Pending Client') {
                     // Driver/owner countered back — notify the client to review
+                    const counterAmt = Number(booking.counterPrice || booking.totalPrice || 0);
+                    const formattedCounter = counterAmt > 0 ? ` of ₦${counterAmt.toLocaleString()}` : '';
                     await sendPushNotification(
                         booking.userId,
                         '💬 Counter-Offer Received!',
-                        `A counter-offer was sent on ${booking.itemName}. Tap to review.`,
+                        `The car owner sent a counter-offer${formattedCounter} on ${booking.itemName}. Tap to review.`,
                         { bookingId: booking._id.toString(), type: 'client_counter', click_action: '/dashboard' }
                     );
                 } else if (offerStatus === 'Pending Partner') {
                     // Client submitted a bid or counter-offer — notify the car owner
-                    if (booking.partnerId) {
+                    const recipientId = booking.partnerId || booking.driverId;
+                    if (recipientId) {
+                        const counterAmt = Number(booking.offeredPrice || booking.totalPrice || 0);
+                        const formattedPrice = counterAmt > 0 ? ` of ₦${counterAmt.toLocaleString()}` : '';
                         await sendPushNotification(
-                            booking.partnerId,
-                            '💬 Customer Offer Received!',
-                            `A customer sent an offer for ${booking.itemName}. Tap to review and respond.`,
+                            recipientId,
+                            '💬 Client Counter-Bid Received!',
+                            `Client sent a counter-bid${formattedPrice} for ${booking.itemName}. Tap to review and respond.`,
                             { bookingId: booking._id.toString(), type: 'partner_counter', click_action: '/car-hire' }
                         );
+                    }
+                    if (booking.partnerId) {
+                        try {
+                            const partner = await User.findById(booking.partnerId);
+                            if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
+                                const counterAmt = Number(booking.offeredPrice || booking.totalPrice || 0);
+                                const formattedPrice = counterAmt > 0 ? `₦${counterAmt.toLocaleString()}` : 'a counter-bid';
+                                const mailOptions = {
+                                    from: '"Airgo Car Hire" <no-reply@airgo.ng>',
+                                    to: partner.email,
+                                    subject: `💬 [Airgo] Counter-Bid Received: ${booking.itemName}`,
+                                    text: `Hello ${partner.businessName || partner.name},\n\nThe client has sent a counter-bid of ${formattedPrice} for ${booking.itemName}.\n\nPlease open your Airgo Drive app to review and respond.\n\nBest regards,\nAirgo Team`,
+                                    html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>The client has sent a counter-bid of <strong>${formattedPrice}</strong> for <strong>${booking.itemName}</strong>.</p><p>Please open your Airgo Drive app to review and accept or send a counter-offer.</p><p>Best regards,<br>Airgo Team</p>`
+                                };
+                                if (process.env.RESEND_API_KEY) {
+                                    const axios = require('axios');
+                                    await axios.post('https://api.resend.com/emails', {
+                                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                        to: mailOptions.to,
+                                        subject: mailOptions.subject,
+                                        html: mailOptions.html,
+                                        text: mailOptions.text
+                                    }, {
+                                        headers: {
+                                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                            'Content-Type': 'application/json'
+                                        }
+                                    });
+                                } else {
+                                    await transporter.sendMail(mailOptions);
+                                }
+                            }
+                        } catch (emailErr) {
+                            console.error('Failed to email partner on client counter-bid:', emailErr.message);
+                        }
                     }
                 }
             } catch (fcmErr) {
