@@ -144,8 +144,15 @@ const broadcastBookingUpdate = (req, booking) => {
                         { bookingId: booking._id.toString(), type: 'trip_end_pending', channelId: 'rides' }
                     );
                 } else if (status === 'Paid - Escrow Secured' || status === 'Paid') {
-                    // Payment confirmed — notify car owner for car hire, or driver for rides
-                    if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                    // Payment confirmed — notify hotel partner, car owner for car hire, or driver for rides
+                    if (booking.itemType === 'hotel' && booking.partnerId) {
+                        await sendPushNotification(
+                            booking.partnerId,
+                            '💰 Hotel Booking Payment Secured!',
+                            `Guest payment for ${booking.itemName} is secured in escrow. Prepare for guest arrival on ${formatDisplayDate(booking.checkIn, 'hotel')}!`,
+                            { bookingId: booking._id.toString(), itemType: 'hotel', type: 'payment_secured', targetApp: 'property', channelId: 'bookings', url: '/bookings', click_action: '/dashboard' }
+                        );
+                    } else if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
                         await sendPushNotification(
                             booking.partnerId,
                             '💰 Payment Secured in Escrow!',
@@ -988,8 +995,15 @@ const confirmBookingPayment = async (bookingId, reference) => {
                     { bookingId: booking._id.toString(), itemType: booking.itemType,
                         type: 'payment_confirmed', channelId: booking.itemType === 'hotel' ? 'bookings' : 'rides' }
                 );
-                // Notify car owner if car hire, or driver if rides
-                if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                // Notify hotel partner, car owner if car hire, or driver if rides
+                if (booking.itemType === 'hotel' && booking.partnerId) {
+                    await sendPushNotification(
+                        booking.partnerId,
+                        '💰 Hotel Booking Payment Secured!',
+                        `Guest payment for ${booking.itemName} is secured in escrow. Prepare for guest arrival on ${formatDisplayDate(booking.checkIn, 'hotel')}!`,
+                        { bookingId: booking._id.toString(), itemType: 'hotel', type: 'payment_secured', targetApp: 'property', channelId: 'bookings', url: '/bookings', click_action: '/dashboard' }
+                    );
+                } else if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
                     await sendPushNotification(
                         booking.partnerId,
                         '💰 Funds Secured in Escrow!',
@@ -1520,6 +1534,11 @@ router.post('/', async (req, res) => {
                 return res.status(404).json({ message: "This stay is unavailable." });
             }
 
+            const resolvedPartnerId = (selectedRoom && selectedRoom.partnerId) || (hotelDoc && hotelDoc.partnerId);
+            if (resolvedPartnerId) {
+                partnerId = resolvedPartnerId.toString();
+            }
+
             computedPrice = stayPrice(selectedRoom || hotelDoc, activeDays, roomsRequested).total;
 
             if (!selectedRoom && roomsRequested > 1) {
@@ -1779,6 +1798,60 @@ router.post('/', async (req, res) => {
                     });
                 }
             }
+        } else if (savedBooking.itemType === 'hotel' && savedBooking.partnerId) {
+            const io = req.app.get('io');
+            if (io) {
+                io.to(`partner_${savedBooking.partnerId}`).emit('new_booking', savedBooking);
+                io.to(`partner_${savedBooking.partnerId}`).emit('booking_updated', savedBooking);
+                console.log(`📡 WebSocket: New hotel booking emitted to partner_${savedBooking.partnerId} for ${savedBooking._id}`);
+            }
+
+            setImmediate(async () => {
+                try {
+                    // Send push notification to Hotel Partner
+                    await sendPushNotification(
+                        savedBooking.partnerId,
+                        '🏨 New Hotel Reservation!',
+                        `New reservation for ${savedBooking.itemName}. Guest: ${savedBooking.clientName || 'Guest'}. Dates: ${formatDisplayDate(savedBooking.checkIn, 'hotel')} – ${formatDisplayDate(savedBooking.checkOut, 'hotel')}.`,
+                        { bookingId: savedBooking._id.toString(), itemType: 'hotel', type: 'new_hotel_booking', targetApp: 'property', channelId: 'bookings', url: '/bookings', click_action: '/dashboard' }
+                    );
+
+                    // Send email notification to Hotel Partner
+                    const partner = await User.findById(savedBooking.partnerId);
+                    if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
+                        const rawAmt = Number(String(savedBooking.totalPrice).replace(/[^0-9.-]/g, '') || 0);
+                        const priceFormatted = rawAmt > 0 ? `₦${rawAmt.toLocaleString()}` : 'Pending calculation';
+                        const mailOptions = {
+                            from: '"Airgo Stays" <no-reply@airgo.ng>',
+                            to: partner.email,
+                            subject: `🏨 [Airgo] New Reservation: ${savedBooking.itemName}`,
+                            text: `Hello ${partner.businessName || partner.name},\n\nA new reservation has been made for your property: ${savedBooking.itemName}.\n\nDetails:\n- Guest: ${savedBooking.clientName || 'Guest'}\n- Email: ${savedBooking.clientEmail || 'N/A'}\n- Phone: ${savedBooking.clientPhone || 'N/A'}\n- Check-in: ${formatDisplayDate(savedBooking.checkIn, 'hotel')}\n- Check-out: ${formatDisplayDate(savedBooking.checkOut, 'hotel')}\n- Guests: ${savedBooking.guests || 1}\n- Total Price: ${priceFormatted}\n\nPlease sign in to your Partner Portal to manage this reservation.\n\nBest regards,\nAirgo Team`,
+                            html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new reservation has been made for your property: <strong>${savedBooking.itemName}</strong>.</p><ul><li>Guest: <strong>${savedBooking.clientName || 'Guest'}</strong></li><li>Phone: <strong>${savedBooking.clientPhone || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'hotel')} – ${formatDisplayDate(savedBooking.checkOut, 'hotel')}</strong></li><li>Guests: <strong>${savedBooking.guests || 1}</strong></li><li>Total Price: <strong>${priceFormatted}</strong></li></ul><p>Please open your Airgo Hotel Partner app to view and manage this booking.</p><p>Best regards,<br>Airgo Team</p>`
+                        };
+
+                        if (process.env.RESEND_API_KEY) {
+                            const axios = require('axios');
+                            await axios.post('https://api.resend.com/emails', {
+                                from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                to: mailOptions.to,
+                                subject: mailOptions.subject,
+                                html: mailOptions.html,
+                                text: mailOptions.text
+                            }, {
+                                headers: {
+                                    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                    'Content-Type': 'application/json'
+                                }
+                            });
+                        } else {
+                            await transporter.sendMail(mailOptions);
+                        }
+                        console.log(`✉️ Hotel partner reservation notification email sent to ${partner.email} for booking ${savedBooking._id}`);
+                    }
+                } catch (hotelNotifyErr) {
+                    console.error('Failed to notify hotel partner of new booking:', hotelNotifyErr.message);
+                }
+            });
         }
 
         // Write to AuditLog

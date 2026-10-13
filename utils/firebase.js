@@ -106,7 +106,7 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         // (car hire) or Airgo Stay (hotels), everyone else the customer app.
         const targetApps = stringData.targetApp ? [stringData.targetApp]
             : stringData.click_action === '/driver' ? ['vehicle']
-                : stringData.click_action === '/partner' ? ['vehicle', 'property']
+                : (stringData.click_action === '/partner' || stringData.itemType === 'hotel') ? ['vehicle', 'property']
                     : ['client'];
         const androidChannelId = stringData.channelId || 'airgo-urgent-alerts';
         const customSound = stringData.sound || 'default';

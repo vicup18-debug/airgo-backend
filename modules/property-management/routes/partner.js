@@ -100,16 +100,53 @@ router.post('/uploads', async (req, res) => {
 
 router.get('/dashboard', async (req, res) => {
     const partnerId = String(req.user._id);
-    const [properties, rooms, bookings] = await Promise.all([
+    const [properties, rooms, allBookings] = await Promise.all([
         Hotel.countDocuments({ partnerId }),
         Room.countDocuments({ partnerId }),
-        Booking.find({ partnerId, status: { $in: [...paidStatuses, ...escrowStatuses] } }).lean()
+        Booking.find({ partnerId, status: { $ne: 'Cancelled' } }).sort({ createdAt: -1 }).lean()
     ]);
+    const earningsBookings = allBookings.filter(b => [...paidStatuses, ...escrowStatuses].includes(b.status));
+    const recentBookings = allBookings.slice(0, 10).map(b => ({
+        id: String(b._id),
+        guest: b.clientName || 'Guest',
+        guestEmail: b.clientEmail || '',
+        guestPhone: b.clientPhone || '',
+        property: b.itemName || 'Property',
+        checkIn: b.checkIn,
+        checkOut: b.checkOut,
+        guests: b.guests || 1,
+        amount: money(b.netPayout || b.totalPrice),
+        totalPrice: money(b.totalPrice),
+        status: b.status,
+        createdAt: b.createdAt
+    }));
     res.json({
         properties,
         rooms,
-        bookings: bookings.length,
-        earnings: bookings.reduce((total, booking) => total + money(booking.netPayout || booking.totalPrice), 0)
+        bookings: allBookings.length,
+        earnings: earningsBookings.reduce((total, booking) => total + money(booking.netPayout || booking.totalPrice), 0),
+        recentBookings
+    });
+});
+
+router.get('/bookings', async (req, res) => {
+    const partnerId = String(req.user._id);
+    const bookings = await Booking.find({ partnerId }).sort({ createdAt: -1 }).lean();
+    res.json({
+        bookings: bookings.map(b => ({
+            id: String(b._id),
+            guest: b.clientName || 'Guest',
+            guestEmail: b.clientEmail || '',
+            guestPhone: b.clientPhone || '',
+            property: b.itemName || 'Property',
+            checkIn: b.checkIn,
+            checkOut: b.checkOut,
+            guests: b.guests || 1,
+            amount: money(b.netPayout || b.totalPrice),
+            totalPrice: money(b.totalPrice),
+            status: b.status,
+            createdAt: b.createdAt
+        }))
     });
 });
 
