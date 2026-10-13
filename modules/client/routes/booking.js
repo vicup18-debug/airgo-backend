@@ -104,8 +104,15 @@ const broadcastBookingUpdate = (req, booking) => {
                         { bookingId: booking._id.toString(), itemType: booking.itemType,
                             type: 'booking_cancelled', click_action: '/dashboard' }
                     );
-                    // Notify driver if assigned
-                    if (booking.driverId) {
+                    // Notify car owner if car hire, or driver if assigned
+                    if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                        await sendPushNotification(
+                            booking.partnerId,
+                            '❌ Booking Cancelled',
+                            `The hire booking for ${booking.itemName} was cancelled.`,
+                            { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/car-hire' }
+                        );
+                    } else if (booking.driverId) {
                         await sendPushNotification(
                             booking.driverId,
                             '❌ Trip Cancelled',
@@ -136,8 +143,15 @@ const broadcastBookingUpdate = (req, booking) => {
                         { bookingId: booking._id.toString(), type: 'trip_end_pending', channelId: 'rides' }
                     );
                 } else if (status === 'Paid - Escrow Secured' || status === 'Paid') {
-                    // Payment confirmed — notify driver to prepare for pickup
-                    if (booking.driverId) {
+                    // Payment confirmed — notify car owner for car hire, or driver for rides
+                    if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                        await sendPushNotification(
+                            booking.partnerId,
+                            '💰 Payment Secured in Escrow!',
+                            `Client has paid for ${booking.itemName}. Funds are secured in escrow.`,
+                            { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/car-hire' }
+                        );
+                    } else if (booking.driverId) {
                         await sendPushNotification(
                             booking.driverId,
                             '💰 Payment Secured in Escrow!',
@@ -146,29 +160,39 @@ const broadcastBookingUpdate = (req, booking) => {
                         );
                     }
                 } else if (offerStatus === 'Accepted' && status === 'Pending Escrow') {
-                    // Driver accepted the client's counter-offer — notify the client to pay
+                    // Driver/owner accepted the client's counter-offer — notify the client to pay
                     await sendPushNotification(
                         booking.userId,
-                        '✅ Driver Accepted Your Offer!',
-                        `Your counter-offer for ${booking.itemName} was accepted. Tap to complete payment.`,
+                        '✅ Price Offer Accepted!',
+                        `Your offer for ${booking.itemName} was accepted. Tap to complete payment.`,
                         { bookingId: booking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
                     );
                 } else if (offerStatus === 'Rejected') {
-                    // Driver rejected the counter — notify the client
+                    // Driver/owner rejected the counter — notify the client
                     await sendPushNotification(
                         booking.userId,
-                        '❌ Counter-Offer Declined',
-                        `The driver declined your offer for ${booking.itemName}. Booking cancelled.`,
+                        '❌ Offer Declined',
+                        `The owner/driver declined your offer for ${booking.itemName}. Booking cancelled.`,
                         { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/dashboard' }
                     );
                 } else if (offerStatus === 'Pending Client') {
-                    // Driver countered back — notify the client to review
+                    // Driver/owner countered back — notify the client to review
                     await sendPushNotification(
                         booking.userId,
-                        '💬 Driver Counter-Offer!',
-                        `The driver countered your offer on ${booking.itemName}. Tap to review.`,
+                        '💬 Counter-Offer Received!',
+                        `A counter-offer was sent on ${booking.itemName}. Tap to review.`,
                         { bookingId: booking._id.toString(), type: 'client_counter', click_action: '/dashboard' }
                     );
+                } else if (offerStatus === 'Pending Partner') {
+                    // Client submitted a bid or counter-offer — notify the car owner
+                    if (booking.partnerId) {
+                        await sendPushNotification(
+                            booking.partnerId,
+                            '💬 Customer Offer Received!',
+                            `A customer sent an offer for ${booking.itemName}. Tap to review and respond.`,
+                            { bookingId: booking._id.toString(), type: 'partner_counter', click_action: '/car-hire' }
+                        );
+                    }
                 }
             } catch (fcmErr) {
                 console.error('FCM broadcastBookingUpdate push error:', fcmErr.message);
@@ -485,6 +509,8 @@ setInterval(autoCompleteHotelBookings, 60 * 1000);
 const notifyDriversOfRequest = async (booking) => {
     try {
         if (booking.itemType !== 'car') return;
+        // Car hire requests belong exclusively to the car owner, not general drivers.
+        if (!booking.rideRequestId) return;
 
         const query = {
             $or: [
@@ -921,8 +947,15 @@ const confirmBookingPayment = async (bookingId, reference) => {
                     { bookingId: booking._id.toString(), itemType: booking.itemType,
                         type: 'payment_confirmed', channelId: booking.itemType === 'hotel' ? 'bookings' : 'rides' }
                 );
-                // Notify driver — funds in escrow
-                if (booking.driverId) {
+                // Notify car owner if car hire, or driver if rides
+                if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                    await sendPushNotification(
+                        booking.partnerId,
+                        '💰 Funds Secured in Escrow!',
+                        `Client payment for ${booking.itemName} is locked in escrow.`,
+                        { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/car-hire' }
+                    );
+                } else if (booking.driverId) {
                     await sendPushNotification(
                         booking.driverId,
                         '💰 Funds Secured in Escrow!',
@@ -1638,20 +1671,71 @@ router.post('/', async (req, res) => {
 
         const savedBooking = await newBooking.save();
 
-        // Trigger asynchronous driver notification for car booking requests
+        // Trigger notifications for car bookings
         if (savedBooking.itemType === 'car') {
-            notifyDriversOfRequest(savedBooking);
-            
-            // Broadcast real-time websocket event to connected drivers
-            const io = req.app.get('io');
-            if (io) {
-                const bookingCity = savedBooking.city ? savedBooking.city.toLowerCase().trim() : '';
-                if (bookingCity) {
-                    io.to(`drivers_${bookingCity}`).emit('new_booking_request', requestForDrivers(savedBooking));
-                    console.log(`📡 WebSocket: New booking request broadcast to drivers_${bookingCity} for ${savedBooking._id}`);
-                } else {
-                    io.to('drivers_room').emit('new_booking_request', requestForDrivers(savedBooking));
-                    console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
+            if (savedBooking.rideRequestId) {
+                // Street taxi ride: notify drivers
+                notifyDriversOfRequest(savedBooking);
+
+                const io = req.app.get('io');
+                if (io) {
+                    const bookingCity = savedBooking.city ? savedBooking.city.toLowerCase().trim() : '';
+                    if (bookingCity) {
+                        io.to(`drivers_${bookingCity}`).emit('new_booking_request', requestForDrivers(savedBooking));
+                        console.log(`📡 WebSocket: New booking request broadcast to drivers_${bookingCity} for ${savedBooking._id}`);
+                    } else {
+                        io.to('drivers_room').emit('new_booking_request', requestForDrivers(savedBooking));
+                        console.log(`📡 WebSocket: New booking request broadcast to drivers_room for ${savedBooking._id}`);
+                    }
+                }
+            } else {
+                // Car hire: notify the car owner ONLY
+                const io = req.app.get('io');
+                if (io && savedBooking.partnerId) {
+                    io.to(`partner_${savedBooking.partnerId}`).emit('new_hire_request', savedBooking);
+                    io.to(`partner_${savedBooking.partnerId}`).emit('booking_updated', savedBooking);
+                    console.log(`📡 WebSocket: New hire request emitted to partner_${savedBooking.partnerId} for ${savedBooking._id}`);
+                }
+                if (savedBooking.partnerId) {
+                    setImmediate(async () => {
+                        try {
+                            await sendPushNotification(
+                                savedBooking.partnerId,
+                                '🚗 New Car Hire Request!',
+                                `New car hire request received for ${savedBooking.itemName}. Tap to review and set your price.`,
+                                { bookingId: savedBooking._id.toString(), type: 'new_hire_request', click_action: '/car-hire' }
+                            );
+                            const partner = await User.findById(savedBooking.partnerId);
+                            if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
+                                const mailOptions = {
+                                    from: '"Airgo Car Hire" <no-reply@airgo.ng>',
+                                    to: partner.email,
+                                    subject: `🚗 [Airgo] New Car Hire Request: ${savedBooking.itemName}`,
+                                    text: `Hello ${partner.businessName || partner.name},\n\nA new car hire request has been received for ${savedBooking.itemName}.\nPickup: ${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}\nDestination: ${savedBooking.destinationAddress || 'N/A'}\nDates: ${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}\n\nPlease open your Airgo Drive app to respond with your price.\n\nBest regards,\nAirgo Team`,
+                                    html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new car hire request has been received for <strong>${savedBooking.itemName}</strong>.</p><ul><li>Pickup: <strong>${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}</strong></li><li>Destination: <strong>${savedBooking.destinationAddress || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}</strong></li></ul><p>Please open your Airgo Drive app to review and set your price.</p><p>Best regards,<br>Airgo Team</p>`
+                                };
+                                if (process.env.RESEND_API_KEY) {
+                                    const axios = require('axios');
+                                    await axios.post('https://api.resend.com/emails', {
+                                        from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                        to: mailOptions.to,
+                                        subject: mailOptions.subject,
+                                        html: mailOptions.html,
+                                        text: mailOptions.text
+                                    }, {
+                                        headers: {
+                                            'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                            'Content-Type': 'application/json'
+                                        }
+                                    });
+                                } else {
+                                    await transporter.sendMail(mailOptions);
+                                }
+                            }
+                        } catch (pErr) {
+                            console.error('Failed to notify car owner of hire request:', pErr.message);
+                        }
+                    });
                 }
             }
         }
