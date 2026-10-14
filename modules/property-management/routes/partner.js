@@ -100,10 +100,24 @@ router.post('/uploads', async (req, res) => {
 
 router.get('/dashboard', async (req, res) => {
     const partnerId = String(req.user._id);
+    // Gather all hotel and room IDs this partner owns
+    const [hotelDocs, roomDocs] = await Promise.all([
+        Hotel.find({ partnerId }, '_id').lean(),
+        Room.find({ partnerId }, '_id').lean()
+    ]);
+    const propertyIds = hotelDocs.map(h => String(h._id));
+    const roomIds = roomDocs.map(r => String(r._id));
+    const allPropertyIds = [...new Set([...propertyIds, ...roomIds])];
+
+    // Match bookings either by partnerId OR by itemId (handles legacy/admin-created hotels)
+    const bookingQuery = allPropertyIds.length > 0
+        ? { $or: [{ partnerId }, { itemId: { $in: allPropertyIds } }], status: { $ne: 'Cancelled' } }
+        : { partnerId, status: { $ne: 'Cancelled' } };
+
     const [properties, rooms, allBookings] = await Promise.all([
         Hotel.countDocuments({ partnerId }),
         Room.countDocuments({ partnerId }),
-        Booking.find({ partnerId, status: { $ne: 'Cancelled' } }).sort({ createdAt: -1 }).lean()
+        Booking.find(bookingQuery).sort({ createdAt: -1 }).lean()
     ]);
     const earningsBookings = allBookings.filter(b => [...paidStatuses, ...escrowStatuses].includes(b.status));
     const recentBookings = allBookings.slice(0, 10).map(b => ({
@@ -131,7 +145,21 @@ router.get('/dashboard', async (req, res) => {
 
 router.get('/bookings', async (req, res) => {
     const partnerId = String(req.user._id);
-    const bookings = await Booking.find({ partnerId }).sort({ createdAt: -1 }).lean();
+    // Gather all hotel and room IDs this partner owns
+    const [hotelDocs, roomDocs] = await Promise.all([
+        Hotel.find({ partnerId }, '_id').lean(),
+        Room.find({ partnerId }, '_id').lean()
+    ]);
+    const propertyIds = hotelDocs.map(h => String(h._id));
+    const roomIds = roomDocs.map(r => String(r._id));
+    const allPropertyIds = [...new Set([...propertyIds, ...roomIds])];
+
+    // Match bookings either by partnerId OR by itemId (handles legacy/admin-created hotels)
+    const bookingQuery = allPropertyIds.length > 0
+        ? { $or: [{ partnerId }, { itemId: { $in: allPropertyIds } }] }
+        : { partnerId };
+
+    const bookings = await Booking.find(bookingQuery).sort({ createdAt: -1 }).lean();
     res.json({
         bookings: bookings.map(b => ({
             id: String(b._id),
@@ -149,6 +177,7 @@ router.get('/bookings', async (req, res) => {
         }))
     });
 });
+
 
 router.get('/listings', async (req, res) => {
     const partnerId = String(req.user._id);

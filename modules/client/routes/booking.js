@@ -1682,9 +1682,11 @@ router.post('/', async (req, res) => {
             if (itemType === 'hotel') {
                 const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
+                // The client pays hotel's base price × (1 + rate) — i.e. the gross already
+                // includes our commission. Reverse-calculate: hotel receives their base price.
                 const rate = activeDays >= 3 ? 0.15 : 0.11;
-                commissionAmount = Math.round(gross * rate);
-                netPayout = gross - commissionAmount;
+                netPayout = Math.round(gross / (1 + rate));   // hotel receives base price
+                commissionAmount = gross - netPayout;          // Airgo's cut
             } else if (itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
@@ -1818,35 +1820,49 @@ router.post('/', async (req, res) => {
 
                     // Send email notification to Hotel Partner
                     const partner = await User.findById(savedBooking.partnerId);
-                    if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
+                    if (partner && partner.email) {
                         const rawAmt = Number(String(savedBooking.totalPrice).replace(/[^0-9.-]/g, '') || 0);
+                        const netAmt = Number(String(savedBooking.netPayout || 0));
                         const priceFormatted = rawAmt > 0 ? `₦${rawAmt.toLocaleString()}` : 'Pending calculation';
+                        const netFormatted = netAmt > 0 ? `₦${netAmt.toLocaleString()}` : priceFormatted;
                         const mailOptions = {
                             from: '"Airgo Stays" <no-reply@airgo.ng>',
                             to: partner.email,
                             subject: `🏨 [Airgo] New Reservation: ${savedBooking.itemName}`,
-                            text: `Hello ${partner.businessName || partner.name},\n\nA new reservation has been made for your property: ${savedBooking.itemName}.\n\nDetails:\n- Guest: ${savedBooking.clientName || 'Guest'}\n- Email: ${savedBooking.clientEmail || 'N/A'}\n- Phone: ${savedBooking.clientPhone || 'N/A'}\n- Check-in: ${formatDisplayDate(savedBooking.checkIn, 'hotel')}\n- Check-out: ${formatDisplayDate(savedBooking.checkOut, 'hotel')}\n- Guests: ${savedBooking.guests || 1}\n- Total Price: ${priceFormatted}\n\nPlease sign in to your Partner Portal to manage this reservation.\n\nBest regards,\nAirgo Team`,
-                            html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new reservation has been made for your property: <strong>${savedBooking.itemName}</strong>.</p><ul><li>Guest: <strong>${savedBooking.clientName || 'Guest'}</strong></li><li>Phone: <strong>${savedBooking.clientPhone || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'hotel')} – ${formatDisplayDate(savedBooking.checkOut, 'hotel')}</strong></li><li>Guests: <strong>${savedBooking.guests || 1}</strong></li><li>Total Price: <strong>${priceFormatted}</strong></li></ul><p>Please open your Airgo Hotel Partner app to view and manage this booking.</p><p>Best regards,<br>Airgo Team</p>`
+                            text: `Hello ${partner.businessName || partner.name},\n\nA new reservation has been made for your property: ${savedBooking.itemName}.\n\nDetails:\n- Guest: ${savedBooking.clientName || 'Guest'}\n- Email: ${savedBooking.clientEmail || 'N/A'}\n- Phone: ${savedBooking.clientPhone || 'N/A'}\n- Check-in: ${formatDisplayDate(savedBooking.checkIn, 'hotel')}\n- Check-out: ${formatDisplayDate(savedBooking.checkOut, 'hotel')}\n- Guests: ${savedBooking.guests || 1}\n- Client Total: ${priceFormatted}\n- Your Payout: ${netFormatted}\n\nPlease open your Airgo Hotel Partner app to manage this booking.\n\nBest regards,\nAirgo Team`,
+                            html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new reservation has been made for your property: <strong>${savedBooking.itemName}</strong>.</p><ul><li>Guest: <strong>${savedBooking.clientName || 'Guest'}</strong></li><li>Phone: <strong>${savedBooking.clientPhone || 'N/A'}</strong></li><li>Email: <strong>${savedBooking.clientEmail || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'hotel')} – ${formatDisplayDate(savedBooking.checkOut, 'hotel')}</strong></li><li>Guests: <strong>${savedBooking.guests || 1}</strong></li><li>Client Total: <strong>${priceFormatted}</strong></li><li>Your Payout: <strong>${netFormatted}</strong></li></ul><p>Please open your Airgo Hotel Partner app to view and manage this booking.</p><p>Best regards,<br>Airgo Team</p>`
                         };
 
                         if (process.env.RESEND_API_KEY) {
                             const axios = require('axios');
-                            await axios.post('https://api.resend.com/emails', {
-                                from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
-                                to: mailOptions.to,
-                                subject: mailOptions.subject,
-                                html: mailOptions.html,
-                                text: mailOptions.text
-                            }, {
-                                headers: {
-                                    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-                                    'Content-Type': 'application/json'
-                                }
-                            });
+                            try {
+                                await axios.post('https://api.resend.com/emails', {
+                                    from: process.env.RESEND_FROM_EMAIL || mailOptions.from,
+                                    to: mailOptions.to,
+                                    subject: mailOptions.subject,
+                                    html: mailOptions.html,
+                                    text: mailOptions.text
+                                }, {
+                                    headers: {
+                                        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+                                        'Content-Type': 'application/json'
+                                    }
+                                });
+                                console.log(`✉️ Hotel partner reservation email sent via Resend to ${partner.email} for booking ${savedBooking._id}`);
+                            } catch (resendErr) {
+                                console.error('❌ Resend hotel partner email failed:', resendErr.response?.data || resendErr.message);
+                            }
                         } else {
-                            await transporter.sendMail(mailOptions);
+                            console.warn('⚠️ RESEND_API_KEY not set — attempting SMTP fallback for hotel partner email');
+                            try {
+                                await transporter.sendMail(mailOptions);
+                                console.log(`✉️ Hotel partner reservation email sent via SMTP to ${partner.email} for booking ${savedBooking._id}`);
+                            } catch (smtpErr) {
+                                console.error('❌ SMTP hotel partner email failed:', smtpErr.message);
+                            }
                         }
-                        console.log(`✉️ Hotel partner reservation notification email sent to ${partner.email} for booking ${savedBooking._id}`);
+                    } else {
+                        console.log(`⚠️ No email address on hotel partner ${savedBooking.partnerId} — skipping email notification`);
                     }
                 } catch (hotelNotifyErr) {
                     console.error('Failed to notify hotel partner of new booking:', hotelNotifyErr.message);
@@ -3151,9 +3167,10 @@ router.put('/:id', async (req, res) => {
             if (booking.itemType === 'hotel') {
                 const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
+                // Client pays base × (1 + rate), so reverse to find hotel's base price
                 const rate = activeDays >= 3 ? 0.15 : 0.11;
-                commissionAmount = Math.round(gross * rate);
-                netPayout = gross - commissionAmount;
+                netPayout = Math.round(gross / (1 + rate));   // hotel receives base price
+                commissionAmount = gross - netPayout;          // Airgo's cut
             } else if (booking.itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
