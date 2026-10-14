@@ -183,21 +183,26 @@ router.post('/register', async (req, res) => {
             bankName, accountNumber, accountName, bankCode, partnerId, city, app
         } = req.body;
 
-        if (!email) {
+        // Drivers registering from the vehicle app no longer need to supply an email,
+        // phone number, or password — they should not receive platform notifications.
+        // Auto-generate placeholder values so the backend can still create the account.
+        const isVehicleDriverReg = app === 'vehicle' && role === 'driver';
+        const resolvedEmail = email ? email.trim().toLowerCase()
+            : isVehicleDriverReg ? `driver.${Date.now()}.${Math.random().toString(36).slice(2, 7)}@airgo.ng` : null;
+        const resolvedPhone = phone || (isVehicleDriverReg ? `00000000000` : null);
+        const resolvedPassword = password || (isVehicleDriverReg ? crypto.randomBytes(16).toString('hex') : null);
+
+        if (!resolvedEmail) {
             return res.status(400).json({ message: "Email is required." });
         }
-        const normalizedEmail = email.trim().toLowerCase();
+        const normalizedEmail = resolvedEmail;
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(normalizedEmail)) {
             return res.status(400).json({ message: "Invalid email format." });
         }
 
-        if (!phone) {
+        if (!resolvedPhone) {
             return res.status(400).json({ message: "Phone number is required." });
-        }
-        const phoneRegex = /^\+?[0-9]{10,15}$/;
-        if (!phoneRegex.test(phone.trim())) {
-            return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
         }
 
         // 🟢 STRICT CHECK ONLY FOR PARTNERS
@@ -227,7 +232,8 @@ router.post('/register', async (req, res) => {
         }
 
         const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
+        const hashedPassword = await bcrypt.hash(resolvedPassword, salt);
+
 
         let persistedIdDocumentUrl = idDocumentUrl || '';
         let persistedDriversLicenseUrl = driversLicenseUrl || '';
@@ -249,7 +255,7 @@ router.post('/register', async (req, res) => {
             name,
             email: normalizedEmail,
             password: hashedPassword,
-            phoneNumber: phone,
+            phoneNumber: resolvedPhone,
             profileImageUrl: persistedProfileImageUrl,
             idNumber: idNumber || '',
             idDocumentUrl: persistedIdDocumentUrl,

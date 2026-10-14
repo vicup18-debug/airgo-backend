@@ -102,11 +102,17 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             stringData[k] = String(stringData[k]);
         });
 
-        // Which of the user's apps should get it: drivers use Airgo Drive, partners may be on Drive
-        // (car hire) or Airgo Stay (hotels), everyone else the customer app.
+        // Which of the user's apps should get it:
+        //   /driver      → Airgo Drive (vehicle app) — ride drivers
+        //   /car-hire    → Airgo Drive (vehicle app) — car-hire owners / dispatchers
+        //   /partner     → Airgo Drive + Airgo Stay  — legacy partner catch-all
+        //   hotel itemType → Airgo Stay (property app) only, via targetApp
+        //   everything else → client app
         const targetApps = stringData.targetApp ? [stringData.targetApp]
-            : stringData.click_action === '/driver' ? ['vehicle']
-                : (stringData.click_action === '/partner' || stringData.itemType === 'hotel') ? ['vehicle', 'property']
+            : (stringData.click_action === '/driver' || stringData.click_action === '/car-hire')
+                ? ['vehicle']
+                : stringData.click_action === '/partner'
+                    ? ['vehicle', 'property']
                     : ['client'];
         const androidChannelId = stringData.channelId || 'airgo-urgent-alerts';
         const customSound = stringData.sound || 'default';
@@ -116,12 +122,15 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         delete stringData.targetApp;
 
         const expoData = { ...stringData };
-        const destinations = [
-            ...(user.pushTokens || [])
-                .filter(item => targetApps.includes(item.app))
-                .map(item => ({ token: item.token, provider: item.provider })),
-            ...(user.fcmToken ? [{ token: user.fcmToken, provider: isExpoPushToken(user.fcmToken) ? 'expo' : 'fcm' }] : [])
-        ].filter((item, index, all) => item.token && all.findIndex(candidate => candidate.token === item.token) === index);
+        // Only send to tokens that belong to the targeted app(s).
+        // The legacy `fcmToken` field is not app-tagged so we intentionally skip it —
+        // every active device should already have a properly tagged entry in pushTokens.
+        const destinations = (user.pushTokens || [])
+            .filter(item => targetApps.includes(item.app))
+            .map(item => ({ token: item.token, provider: item.provider }))
+            .filter((item, index, all) =>
+                item.token && all.findIndex(candidate => candidate.token === item.token) === index
+            );
 
         for (const destination of destinations) {
             if (destination.provider === 'expo' || isExpoPushToken(destination.token)) {
