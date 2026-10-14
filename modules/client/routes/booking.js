@@ -2869,6 +2869,34 @@ router.put('/:id', async (req, res) => {
                 if (problem) return res.status(409).json({ message: problem });
                 if (booking.status === 'Cancelled') await releaseInventory(booking);
                 updated = true;
+
+                // Notify the client when the partner sends a counter-bid or accepts/rejects
+                if (booking.userId) {
+                    const { sendPushNotification } = require('../../../utils/firebase');
+                    if (booking.offerStatus === 'Pending Client') {
+                        const formattedPrice = `₦${Math.round(Number(String(booking.counterPrice || booking.totalPrice || 0).replace(/[^0-9.-]/g, '')) || 0).toLocaleString('en-NG')}`;
+                        sendPushNotification(
+                            booking.userId,
+                            '💬 Car Hire Counter Offer',
+                            `${booking.partnerName || 'The owner'} countered with ${formattedPrice} for ${booking.itemName || 'your car hire'}. Tap to respond.`,
+                            { bookingId: booking._id.toString(), type: 'hire_counter_offer', click_action: '/car-hire-offer' }
+                        ).catch(console.error);
+                    } else if (booking.offerStatus === 'Accepted') {
+                        sendPushNotification(
+                            booking.userId,
+                            '✅ Car Hire Accepted!',
+                            `${booking.partnerName || 'The owner'} accepted your offer for ${booking.itemName || 'your car hire'}. Tap to complete payment.`,
+                            { bookingId: booking._id.toString(), type: 'hire_accepted', click_action: '/car-hire-payment' }
+                        ).catch(console.error);
+                    } else if (booking.offerStatus === 'Rejected') {
+                        sendPushNotification(
+                            booking.userId,
+                            '❌ Car Hire Declined',
+                            `${booking.partnerName || 'The owner'} declined your request for ${booking.itemName || 'your car hire'}.`,
+                            { bookingId: booking._id.toString(), type: 'hire_rejected', click_action: '/car-hire' }
+                        ).catch(console.error);
+                    }
+                }
             }
             if (!updated) {
                 return res.status(400).json({ message: "Partners are only permitted to update vehicle plate and offer details." });
