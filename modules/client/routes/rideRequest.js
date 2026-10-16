@@ -10,7 +10,7 @@ const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
 const { requestRadiusKm } = require('../../../utils/requestRadius');
-const { CUSTOMER_REPLY_WINDOW_MS, expiredCustomerReplyQuery } = require('../../../utils/negotiation');
+const { CUSTOMER_REPLY_WINDOW_MS, expiredCustomerReplyQuery, isCarHireNegotiation } = require('../../../utils/negotiation');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
@@ -347,7 +347,8 @@ router.get('/mine/active', async (req, res) => {
         const authUser = await getAuthUser(req);
         if (!authUser) return res.status(401).json({ message: "Unauthorized. Token missing or invalid." });
         const userId = authUser._id.toString();
-        const [request, booking] = await Promise.all([
+        const noRideRequest = { $or: [{ rideRequestId: { $exists: false } }, { rideRequestId: '' }, { rideRequestId: null }] };
+        const [request, booking, carHire] = await Promise.all([
             RideRequest.findOne({ userId, status: { $in: ['pending', 'Pending'] } }).sort({ createdAt: -1 }).lean(),
             Booking.findOne({
                 userId, itemType: 'car', rideRequestId: { $exists: true, $ne: '' },
@@ -355,12 +356,22 @@ router.get('/mine/active', async (req, res) => {
                     { offerStatus: { $in: NEGOTIATION_STATUSES }, status: { $nin: ['Cancelled', 'Archived'] }, updatedAt: { $gte: liveNegotiationSince() } },
                     { status: { $in: OPEN_RIDE_BOOKING_STATUSES } }
                 ]
+            }).sort({ updatedAt: -1 }).lean(),
+            // A car-hire request still being priced, or agreed and waiting for the customer to pay.
+            Booking.findOne({
+                userId, itemType: 'car', isOffer: true, ...noRideRequest,
+                status: { $nin: ['Cancelled', 'Archived'] },
+                $and: [{ $or: [
+                    { offerStatus: { $in: ['Pending Partner', 'Pending Client'] } },
+                    { offerStatus: 'Accepted', status: { $in: ['Accepted', 'Pending Escrow'] } }
+                ] }]
             }).sort({ updatedAt: -1 }).lean()
         ]);
         const typeOf = (item) => item && (item.requestType || (item.itemId === 'package_delivery' ? 'delivery' : 'ride'));
         res.json({
             request: request ? { ...request, requestType: typeOf(request) } : null,
-            booking: booking ? { ...booking, requestType: typeOf(booking) } : null
+            booking: booking ? { ...booking, requestType: typeOf(booking) } : null,
+            carHire: carHire || null
         });
     } catch (error) {
         console.error("Error loading active ride:", error);
@@ -914,7 +925,8 @@ router.put('/:id/cancel', async (req, res) => {
 
 const autoCancelPendingRideRequests = async () => {
     try {
-        // A driver's or rider's price the customer has not answered in 10 minutes is cancelled.
+        // A driver's or rider's price the customer has not answered in 10 minutes (a car-hire
+        // owner's price: 12 hours) is cancelled.
         const unanswered = await Booking.find(expiredCustomerReplyQuery()).limit(100);
         for (const booking of unanswered) {
             booking.offerStatus = 'Rejected';
@@ -925,6 +937,16 @@ const autoCancelPendingRideRequests = async () => {
             });
             if (!saved) continue;
             if (ioInstance) ioInstance.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
+            if (isCarHireNegotiation(booking)) {
+                await require('./booking').releaseInventory(booking).catch(() => undefined);
+                sendPushNotification(String(booking.partnerId), 'Hire request expired', `The customer did not answer your price for ${booking.itemName || 'your car'} within 12 hours, so the request was closed.`, {
+                    bookingId: String(booking._id), type: 'offer_expired', targetApp: 'vehicle', click_action: '/car-hire'
+                }).catch(() => undefined);
+                sendPushNotification(String(booking.userId), 'Car hire request closed', `You did not answer the owner's price for ${booking.itemName || 'the car'} within 12 hours, so the request was closed. Send a new request to try again.`, {
+                    bookingId: String(booking._id), type: 'hire_expired', targetApp: 'client'
+                }).catch(() => undefined);
+                continue;
+            }
             const isDelivery = booking.itemId === 'package_delivery';
             sendPushNotification(String(booking.driverId || booking.partnerId), 'Offer cancelled', `The customer did not answer your ${isDelivery ? 'delivery' : 'ride'} price within 10 minutes, so it was cancelled. You can take new requests.`, {
                 bookingId: String(booking._id), type: 'offer_expired', targetApp: 'vehicle', click_action: '/driver'

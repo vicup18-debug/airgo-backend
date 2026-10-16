@@ -107,6 +107,8 @@ const bookingSchema = new mongoose.Schema({
     clientCounterCount: { type: Number, default: 0 },
     driverCounterCount: { type: Number, default: 0 },
     negotiationUpdatedAt: { type: Date },
+    // When a car-hire owner sent their opening price (it does not count as one of their counters).
+    ownerPricedAt: { type: Date },
 
     // 🟢 COUPON & BIDDING SYSTEM
     couponCode: { type: String },

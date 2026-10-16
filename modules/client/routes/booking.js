@@ -55,7 +55,8 @@ const formatDisplayDate = (dateStr, itemType) => {
         return dateStr;
     }
 };
-const broadcastBookingUpdate = (req, booking) => {
+// `actor` is who made the change ('client' or 'partner'), so they are not notified of their own action.
+const broadcastBookingUpdate = (req, booking, { actor } = {}) => {
     try {
         const io = req ? req.app.get('io') : ioInstance;
         if (io) {
@@ -65,7 +66,6 @@ const broadcastBookingUpdate = (req, booking) => {
             }
             if (booking.partnerId) {
                 io.to(`partner_${booking.partnerId}`).emit('booking_updated', booking);
-                io.to(`partner_${booking.partnerId}`).emit('new_hire_request', booking);
             }
             if (booking.driverId) {
                 io.to(booking.driverId.toString()).emit('booking_updated', booking);
@@ -81,6 +81,7 @@ const broadcastBookingUpdate = (req, booking) => {
             try {
                 const status = booking.status;
                 const offerStatus = booking.offerStatus;
+                const isCarHire = booking.itemType === 'car' && !booking.rideRequestId;
 
                 if (status === 'Trip Started') {
                     await sendPushNotification(
@@ -97,29 +98,34 @@ const broadcastBookingUpdate = (req, booking) => {
                         { bookingId: booking._id.toString(), type: 'trip_completed', click_action: '/dashboard' }
                     );
                 } else if (status === 'Cancelled') {
-                    // Notify client
-                    await sendPushNotification(
-                        booking.userId,
-                        '❌ Booking Cancelled',
-                        `Your booking for ${booking.itemName} has been cancelled.`,
-                        { bookingId: booking._id.toString(), itemType: booking.itemType,
-                            type: 'booking_cancelled', click_action: '/dashboard' }
-                    );
-                    // Notify car owner if car hire, or driver if assigned
-                    if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
+                    // Tell the other side; whoever cancelled already knows. (A car-hire owner's decline is
+                    // pushed to the customer where it happens, with its own wording.)
+                    if (actor !== 'client' && !(isCarHire && actor === 'partner')) {
                         await sendPushNotification(
-                            booking.partnerId,
+                            booking.userId,
                             '❌ Booking Cancelled',
-                            `The hire booking for ${booking.itemName} was cancelled.`,
-                            { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/car-hire' }
+                            `Your booking for ${booking.itemName} has been cancelled.`,
+                            { bookingId: booking._id.toString(), itemType: booking.itemType,
+                                type: 'booking_cancelled', click_action: '/dashboard', targetApp: 'client' }
                         );
-                    } else if (booking.driverId) {
-                        await sendPushNotification(
-                            booking.driverId,
-                            '❌ Trip Cancelled',
-                            `The booking for ${booking.itemName} was cancelled by the client.`,
-                            { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/driver' }
-                        );
+                    }
+                    const declined = actor === 'client' && offerStatus === 'Rejected';
+                    if (actor !== 'partner') {
+                        if (isCarHire && booking.partnerId) {
+                            await sendPushNotification(
+                                booking.partnerId,
+                                declined ? '❌ Customer Declined' : '❌ Booking Cancelled',
+                                declined ? `The customer declined your price for ${booking.itemName}.` : `The hire booking for ${booking.itemName} was cancelled.`,
+                                { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/car-hire', targetApp: 'vehicle' }
+                            );
+                        } else if (booking.driverId) {
+                            await sendPushNotification(
+                                booking.driverId,
+                                declined ? '❌ Customer Declined' : '❌ Trip Cancelled',
+                                declined ? `The customer declined your price for ${booking.itemName}.` : `The booking for ${booking.itemName} was cancelled by the client.`,
+                                { bookingId: booking._id.toString(), type: declined ? 'client_rejected' : 'booking_cancelled', click_action: '/driver', targetApp: 'vehicle' }
+                            );
+                        }
                     }
                 } else if (status === 'Confirmed') {
                     await sendPushNotification(
@@ -167,46 +173,18 @@ const broadcastBookingUpdate = (req, booking) => {
                             { bookingId: booking._id.toString(), type: 'payment_secured', click_action: '/driver' }
                         );
                     }
-                } else if (offerStatus === 'Accepted' && (status === 'Pending Escrow' || status === 'Accepted')) {
-                    // Driver/owner accepted the client's counter-offer — notify the client to pay
-                    await sendPushNotification(
-                        booking.userId,
-                        '✅ Price Offer Accepted!',
-                        `Your offer for ${booking.itemName} was accepted. Tap to complete payment.`,
-                        { bookingId: booking._id.toString(), type: 'driver_accepted', click_action: '/dashboard' }
-                    );
-                } else if (offerStatus === 'Rejected') {
-                    // Driver/owner rejected the counter — notify the client
-                    await sendPushNotification(
-                        booking.userId,
-                        '❌ Offer Declined',
-                        `The owner/driver declined your offer for ${booking.itemName}. Booking cancelled.`,
-                        { bookingId: booking._id.toString(), type: 'booking_cancelled', click_action: '/dashboard' }
-                    );
-                } else if (offerStatus === 'Pending Client') {
-                    // Driver/owner countered back — notify the client to review
-                    const counterAmt = Number(booking.counterPrice || booking.totalPrice || 0);
-                    const formattedCounter = counterAmt > 0 ? ` of ₦${counterAmt.toLocaleString()}` : '';
-                    await sendPushNotification(
-                        booking.userId,
-                        '💬 Counter-Offer Received!',
-                        `The car owner sent a counter-offer${formattedCounter} on ${booking.itemName}. Tap to review.`,
-                        { bookingId: booking._id.toString(), type: 'client_counter', click_action: '/dashboard' }
-                    );
-                } else if (offerStatus === 'Pending Partner') {
-                    // Client submitted a bid or counter-offer — notify the car owner
-                    const recipientId = booking.partnerId || booking.driverId;
-                    if (recipientId) {
-                        const counterAmt = Number(booking.offeredPrice || booking.totalPrice || 0);
-                        const formattedPrice = counterAmt > 0 ? ` of ₦${counterAmt.toLocaleString()}` : '';
+                } else if (isCarHire) {
+                    // Car-hire prices: the owner's price, acceptance and decline are pushed to the customer
+                    // where the owner answers (PUT /:id). Here only the customer's counter goes to the owner.
+                    if (offerStatus === 'Pending Partner' && actor === 'client' && booking.partnerId) {
+                        const counterAmt = offerAmount(booking.offeredPrice || booking.totalPrice);
+                        const formattedPrice = counterAmt > 0 ? ` of ₦${counterAmt.toLocaleString('en-NG')}` : '';
                         await sendPushNotification(
-                            recipientId,
-                            '💬 Client Counter-Bid Received!',
-                            `Client sent a counter-bid${formattedPrice} for ${booking.itemName}. Tap to review and respond.`,
-                            { bookingId: booking._id.toString(), type: 'partner_counter', click_action: '/car-hire' }
+                            booking.partnerId,
+                            '💬 Customer Counter-Offer',
+                            `The customer offered${formattedPrice} for ${booking.itemName}. Tap to accept or reply.`,
+                            { bookingId: booking._id.toString(), type: 'partner_counter', click_action: '/car-hire', targetApp: 'vehicle' }
                         );
-                    }
-                    if (booking.partnerId) {
                         try {
                             const partner = await User.findById(booking.partnerId);
                             if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
@@ -241,6 +219,32 @@ const broadcastBookingUpdate = (req, booking) => {
                             console.error('Failed to email partner on client counter-bid:', emailErr.message);
                         }
                     }
+                } else if (offerStatus === 'Accepted' && status === 'Pending Escrow' && actor !== 'client') {
+                    // Driver accepted the client's counter-offer — notify the client to pay
+                    await sendPushNotification(
+                        booking.userId,
+                        '✅ Driver Accepted Your Offer!',
+                        `Your counter-offer for ${booking.itemName} was accepted. Tap to complete payment.`,
+                        { bookingId: booking._id.toString(), type: 'driver_accepted', click_action: '/dashboard', targetApp: 'client' }
+                    );
+                } else if (offerStatus === 'Pending Client' && actor !== 'client') {
+                    // Driver countered back — notify the client to review
+                    await sendPushNotification(
+                        booking.userId,
+                        '💬 Driver Counter-Offer!',
+                        `The driver countered your offer on ${booking.itemName}. Tap to review.`,
+                        { bookingId: booking._id.toString(), type: 'driver_counter_counter', requestType: booking.itemId === 'package_delivery' ? 'delivery' : 'ride', targetApp: 'client' }
+                    );
+                } else if (offerStatus === 'Pending Partner' && actor === 'client' && booking.driverId) {
+                    // The customer countered the driver's (or rider's) price on a ride or delivery
+                    const isDelivery = booking.itemId === 'package_delivery';
+                    const counterAmt = offerAmount(booking.offeredPrice || booking.totalPrice);
+                    await sendPushNotification(
+                        booking.driverId,
+                        '💬 Counter-Offer From Customer',
+                        `The customer offered ₦${counterAmt.toLocaleString('en-NG')} for ${isDelivery ? 'the delivery' : 'the ride'}. Open Airgo Drive to accept, reject or counter.`,
+                        { bookingId: booking._id.toString(), type: 'client_counter', click_action: '/driver', targetApp: 'vehicle', channelId: isDelivery ? 'deliveries' : 'rides' }
+                    );
                 }
             } catch (fcmErr) {
                 console.error('FCM broadcastBookingUpdate push error:', fcmErr.message);
@@ -1471,6 +1475,8 @@ router.post('/', async (req, res) => {
         }
 
         let computedPrice = 0;
+        // What a hotel is paid for the room (the customer's total also carries Airgo's processing fee).
+        let stayRoomCost = 0;
         let vehicleNumber = '';
         let assignedDriverId = '';
         let assignedDriverName = '';
@@ -1539,7 +1545,9 @@ router.post('/', async (req, res) => {
                 partnerId = resolvedPartnerId.toString();
             }
 
-            computedPrice = stayPrice(selectedRoom || hotelDoc, activeDays, roomsRequested).total;
+            const quote = stayPrice(selectedRoom || hotelDoc, activeDays, roomsRequested);
+            computedPrice = quote.total;
+            stayRoomCost = quote.roomCost;
 
             if (!selectedRoom && roomsRequested > 1) {
                 return res.status(400).json({ message: 'Multiple rooms require a room tier ID.' });
@@ -1682,11 +1690,11 @@ router.post('/', async (req, res) => {
             if (itemType === 'hotel') {
                 const days = Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
-                // The client pays hotel's base price × (1 + rate) — i.e. the gross already
-                // includes our commission. Reverse-calculate: hotel receives their base price.
+                // The customer pays the room price plus Airgo's processing fee (stayPrice). The hotel is paid
+                // the room price; Airgo keeps the fee. (A coupon comes out of Airgo's fee, never the hotel's.)
                 const rate = activeDays >= 3 ? 0.15 : 0.11;
-                netPayout = Math.round(gross / (1 + rate));   // hotel receives base price
-                commissionAmount = gross - netPayout;          // Airgo's cut
+                netPayout = stayRoomCost > 0 ? Math.min(gross, stayRoomCost) : Math.round(gross / (1 + rate));
+                commissionAmount = gross - netPayout;
             } else if (itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
@@ -2834,10 +2842,11 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
         if (limitReason) return limitReason;
         const amount = offerAmount(counterPrice);
         if (!amount) return 'A valid counter price is required.';
+        // Recorded before the status changes, so a car-hire owner's opening price is not counted as a counter.
+        recordCounter(booking, 'driver');
         booking.counterPrice = String(amount);
         setOfferPrice(booking, amount);
         booking.offerStatus = 'Pending Client';
-        recordCounter(booking, 'driver');
         return null;
     }
     return 'Unsupported offer change.';
@@ -2886,8 +2895,8 @@ router.put('/:id', async (req, res) => {
                 if (booking.status === 'Cancelled') await releaseInventory(booking);
                 updated = true;
 
-                // Notify the client when the partner sends a counter-bid or accepts/rejects
-                if (booking.userId) {
+                // Car hire: tell the customer about the owner's price, acceptance or decline.
+                if (booking.userId && booking.itemType === 'car' && !booking.rideRequestId) {
                     const { sendPushNotification } = require('../../../utils/firebase');
                     if (booking.offerStatus === 'Pending Client') {
                         const formattedPrice = `₦${Math.round(Number(String(booking.counterPrice || booking.totalPrice || 0).replace(/[^0-9.-]/g, '')) || 0).toLocaleString('en-NG')}`;
@@ -2895,21 +2904,21 @@ router.put('/:id', async (req, res) => {
                             booking.userId,
                             '💬 Car Hire Counter Offer',
                             `${booking.partnerName || 'The owner'} countered with ${formattedPrice} for ${booking.itemName || 'your car hire'}. Tap to respond.`,
-                            { bookingId: booking._id.toString(), type: 'hire_counter_offer', click_action: '/car-hire-offer' }
+                            { bookingId: booking._id.toString(), type: 'hire_counter_offer', targetApp: 'client' }
                         ).catch(console.error);
                     } else if (booking.offerStatus === 'Accepted') {
                         sendPushNotification(
                             booking.userId,
                             '✅ Car Hire Accepted!',
                             `${booking.partnerName || 'The owner'} accepted your offer for ${booking.itemName || 'your car hire'}. Tap to complete payment.`,
-                            { bookingId: booking._id.toString(), type: 'hire_accepted', click_action: '/car-hire-payment' }
+                            { bookingId: booking._id.toString(), type: 'hire_accepted', targetApp: 'client' }
                         ).catch(console.error);
                     } else if (booking.offerStatus === 'Rejected') {
                         sendPushNotification(
                             booking.userId,
                             '❌ Car Hire Declined',
                             `${booking.partnerName || 'The owner'} declined your request for ${booking.itemName || 'your car hire'}.`,
-                            { bookingId: booking._id.toString(), type: 'hire_rejected', click_action: '/car-hire' }
+                            { bookingId: booking._id.toString(), type: 'hire_rejected', targetApp: 'client' }
                         ).catch(console.error);
                     }
                 }
@@ -2918,7 +2927,7 @@ router.put('/:id', async (req, res) => {
                 return res.status(400).json({ message: "Partners are only permitted to update vehicle plate and offer details." });
             }
             await booking.save();
-            broadcastBookingUpdate(req, booking);
+            broadcastBookingUpdate(req, booking, { actor: 'partner' });
             return res.status(200).json({ message: "Booking updated successfully!", booking });
         }
 
@@ -2947,15 +2956,7 @@ router.put('/:id', async (req, res) => {
                 } else if (offerStatus === 'Rejected') {
                     await releaseInventory(booking);
                     
-                    if (booking.driverId) {
-                        const { sendPushNotification } = require('../../../utils/firebase');
-                        sendPushNotification(
-                            booking.driverId,
-                            '❌ Passenger Declined',
-                            `The passenger declined your bid for ${booking.itemName || 'their ride'}.`,
-                            { bookingId: booking._id.toString(), type: 'client_rejected', click_action: '/driver' }
-                        ).catch(console.error);
-                    }
+                    // The driver or owner is told by broadcastBookingUpdate below (booking cancelled).
                 }
             }
             const isOnlyPlateOrOfferUpdate = clientName === undefined && clientEmail === undefined && clientPhone === undefined && 
@@ -2963,7 +2964,7 @@ router.put('/:id', async (req, res) => {
                                             checkOut === undefined && vehicleNumber === undefined && vehiclePlateUrl === undefined;
             if (updated && isOnlyPlateOrOfferUpdate) {
                 await booking.save();
-                broadcastBookingUpdate(req, booking);
+                broadcastBookingUpdate(req, booking, { actor: 'client' });
                 return res.status(200).json({ message: "Booking updated successfully by Client!", booking });
             }
         }
@@ -3022,6 +3023,7 @@ router.put('/:id', async (req, res) => {
 
         const dateChanged = (checkIn && checkIn !== booking.checkIn) || (checkOut && checkOut !== booking.checkOut);
         let finalPriceString = booking.totalPrice;
+        let editedRoomCost = 0;
 
         if (dateChanged && checkIn && checkOut) {
             // Validate availability of the new dates
@@ -3080,10 +3082,12 @@ router.put('/:id', async (req, res) => {
                     const baseRoomCost = rate * activeDays;
                     const processingFee = rate * processingFeeDays * 0.11;
                     finalPriceString = String(Math.round(baseRoomCost + processingFee));
+                    editedRoomCost = Math.round(baseRoomCost);
                 }
             } else if (booking.itemType === 'car') {
                 const mongoose = require('mongoose');
-                if (mongoose.Types.ObjectId.isValid(booking.itemId)) {
+                // Car hires are priced by offers, so new dates move the booking but keep the agreed price.
+                if (mongoose.Types.ObjectId.isValid(booking.itemId) && !booking.isOffer) {
                     const selectedCar = await Car.findById(booking.itemId);
                     if (selectedCar) {
                         // Release original dates
@@ -3167,10 +3171,11 @@ router.put('/:id', async (req, res) => {
             if (booking.itemType === 'hotel') {
                 const days = Math.ceil((new Date(booking.checkOut).getTime() - new Date(booking.checkIn).getTime()) / (1000 * 3600 * 24));
                 const activeDays = days > 0 ? days : 1;
-                // Client pays base × (1 + rate), so reverse to find hotel's base price
+                // The hotel is paid the room price; Airgo keeps the processing fee (see stayPrice).
                 const rate = activeDays >= 3 ? 0.15 : 0.11;
-                netPayout = Math.round(gross / (1 + rate));   // hotel receives base price
-                commissionAmount = gross - netPayout;          // Airgo's cut
+                netPayout = editedRoomCost > 0 ? Math.min(gross, editedRoomCost)
+                    : booking.netPayout > 0 && !dateChanged ? Math.min(gross, booking.netPayout) : Math.round(gross / (1 + rate));
+                commissionAmount = gross - netPayout;
             } else if (booking.itemType === 'car') {
                 commissionAmount = Math.round(gross * 0.11);
                 netPayout = gross - commissionAmount;
@@ -3329,14 +3334,21 @@ router.delete('/:id', async (req, res) => {
                 booking.userId,
                 "Ride Cancelled ❌",
                 `Your driver has cancelled the ride request for ${booking.itemName}.`,
-                { type: 'booking_cancelled', bookingId: booking._id.toString() }
+                { type: 'booking_cancelled', bookingId: booking._id.toString(), targetApp: 'client' }
             );
         } else if (booking.driverId) {
             sendPushNotification(
                 booking.driverId,
                 "Ride Cancelled ❌",
                 `The ride request for ${booking.itemName} was cancelled.`,
-                { type: 'booking_cancelled', bookingId: booking._id.toString() }
+                { type: 'booking_cancelled', bookingId: booking._id.toString(), click_action: '/driver', targetApp: 'vehicle' }
+            );
+        } else if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId && String(booking.partnerId) !== String(authUser?._id)) {
+            sendPushNotification(
+                booking.partnerId,
+                "Hire Cancelled ❌",
+                `The customer cancelled the hire request for ${booking.itemName}.`,
+                { type: 'booking_cancelled', bookingId: booking._id.toString(), click_action: '/car-hire', targetApp: 'vehicle' }
             );
         }
 
@@ -3468,4 +3480,5 @@ router.get('/:id', async (req, res) => {
 
 // Exposed for the negotiation tests in test/securityFixes.test.js.
 router.applyOfferChange = applyOfferChange;
+router.releaseInventory = releaseInventory;
 module.exports = router;

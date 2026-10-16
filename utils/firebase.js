@@ -75,11 +75,13 @@ const sendExpoPush = async (token, title, body, data, channelId) => {
 };
 
 const sendPushNotification = async (userId, title, body, data = {}) => {
-    if (!userId) return;
+    // What happened to each device, so callers (and /api/user/push-test) can see why a push did not arrive.
+    const results = [];
+    if (!userId) return results;
     try {
         const User = require('../models/user');
         const user = await User.findById(userId).select('fcmToken pushTokens notificationPreferences').lean();
-        if (!user) return;
+        if (!user) return results;
 
         const notificationType = String(data.type || '');
         let preference = 'tripUpdates';
@@ -87,7 +89,10 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         else if (notificationType === 'chat_message' || notificationType === 'incoming_call') preference = 'chatMessages';
         else if (notificationType.includes('payout') || notificationType.includes('transfer')) preference = 'payouts';
         else if (notificationType === 'promotion') preference = 'promotions';
-        if (user.notificationPreferences?.[preference] === false) return;
+        if (user.notificationPreferences?.[preference] === false) {
+            results.push({ ok: false, error: `turned off in notification settings (${preference})` });
+            return results;
+        }
 
         // We now include the 'notification' key so mobile apps (iOS/Android) 
         // natively wake up and play sounds even when killed or sleeping.
@@ -127,7 +132,7 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         // every active device should already have a properly tagged entry in pushTokens.
         const destinations = (user.pushTokens || [])
             .filter(item => targetApps.includes(item.app))
-            .map(item => ({ token: item.token, provider: item.provider }))
+            .map(item => ({ token: item.token, provider: item.provider, app: item.app, platform: item.platform }))
             .filter((item, index, all) =>
                 item.token && all.findIndex(candidate => candidate.token === item.token) === index
             );
@@ -139,12 +144,17 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
                     if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered') {
                         await User.updateOne({ _id: userId }, { $pull: { pushTokens: { token: destination.token } } });
                     }
+                    results.push({ app: destination.app, provider: 'expo', ok: ticket?.status !== 'error', error: ticket?.status === 'error' ? (ticket?.details?.error || ticket?.message || 'error') : undefined });
                 } catch (error) {
+                    results.push({ app: destination.app, provider: 'expo', ok: false, error: error.message });
                     console.error(`❌ Expo Push failed for user ${userId}:`, error.response?.data || error.message);
                 }
                 continue;
             }
-            if (!messaging) continue;
+            if (!messaging) {
+                results.push({ app: destination.app, provider: 'fcm', ok: false, error: 'Firebase is not set up on the server (FIREBASE_SERVICE_ACCOUNT_JSON / _B64 missing or invalid)' });
+                continue;
+            }
             const payload = {
                 notification: {
                     title: String(title),
@@ -178,19 +188,26 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
             // One bad token (app uninstalled, old install) must not stop delivery to the user's other devices.
             try {
                 await messaging.send(payload);
+                results.push({ app: destination.app, provider: 'fcm', ok: true });
             } catch (error) {
                 const code = error?.errorInfo?.code || error?.code || '';
                 if (['messaging/registration-token-not-registered', 'messaging/invalid-registration-token', 'messaging/invalid-argument'].includes(code)) {
                     await User.updateOne({ _id: userId }, { $pull: { pushTokens: { token: destination.token } } }).catch(() => undefined);
                 }
+                results.push({ app: destination.app, provider: 'fcm', ok: false, error: `${code || 'unknown'}: ${error.message}` });
                 console.error(`❌ FCM Push failed for user ${userId} (${code || 'unknown'}):`, error.message);
             }
         }
         if (destinations.length) console.log(`📡 Push: Sent "${title}" to user ${userId}`);
+        else console.log(`📭 Push: "${title}" not sent to user ${userId} — no ${targetApps.join('/')} device registered`);
     } catch (err) {
         // Never let FCM failures surface to callers — log and continue
+        results.push({ ok: false, error: err.message });
         console.error(`❌ FCM Push failed for user ${userId}:`, err.message);
     }
+    return results;
 };
 
-module.exports = { isExpoPushToken, messaging, sendPushNotification };
+const isPushReady = () => Boolean(messaging);
+
+module.exports = { isExpoPushToken, isPushReady, messaging, sendPushNotification };

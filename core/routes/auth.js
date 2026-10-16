@@ -183,26 +183,28 @@ router.post('/register', async (req, res) => {
             bankName, accountNumber, accountName, bankCode, partnerId, city, app
         } = req.body;
 
-        // Drivers registering from the vehicle app no longer need to supply an email,
-        // phone number, or password — they should not receive platform notifications.
-        // Auto-generate placeholder values so the backend can still create the account.
-        const isVehicleDriverReg = app === 'vehicle' && role === 'driver';
-        const resolvedEmail = email ? email.trim().toLowerCase()
-            : isVehicleDriverReg ? `driver.${Date.now()}.${Math.random().toString(36).slice(2, 7)}@airgo.ng` : null;
-        const resolvedPhone = phone || (isVehicleDriverReg ? `00000000000` : null);
-        const resolvedPassword = password || (isVehicleDriverReg ? crypto.randomBytes(16).toString('hex') : null);
-
-        if (!resolvedEmail) {
+        // Every Airgo Drive account (ride drivers, dispatch riders and car-hire owners) signs in with
+        // its own email and password. Drivers who work for a car-hire owner don't get accounts at all:
+        // the owner manages them (see cars.js).
+        if (!email) {
             return res.status(400).json({ message: "Email is required." });
         }
-        const normalizedEmail = resolvedEmail;
+        const normalizedEmail = email.trim().toLowerCase();
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         if (!emailRegex.test(normalizedEmail)) {
             return res.status(400).json({ message: "Invalid email format." });
         }
 
-        if (!resolvedPhone) {
+        if (!password || String(password).length < 6) {
+            return res.status(400).json({ message: "Password must contain at least 6 characters." });
+        }
+
+        if (!phone) {
             return res.status(400).json({ message: "Phone number is required." });
+        }
+        const phoneRegex = /^\+?[0-9]{10,15}$/;
+        if (!phoneRegex.test(String(phone).trim())) {
+            return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
         }
 
         // 🟢 STRICT CHECK ONLY FOR PARTNERS
@@ -232,8 +234,7 @@ router.post('/register', async (req, res) => {
         }
 
         const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(resolvedPassword, salt);
-
+        const hashedPassword = await bcrypt.hash(password, salt);
 
         let persistedIdDocumentUrl = idDocumentUrl || '';
         let persistedDriversLicenseUrl = driversLicenseUrl || '';
@@ -255,7 +256,7 @@ router.post('/register', async (req, res) => {
             name,
             email: normalizedEmail,
             password: hashedPassword,
-            phoneNumber: resolvedPhone,
+            phoneNumber: String(phone).trim(),
             profileImageUrl: persistedProfileImageUrl,
             idNumber: idNumber || '',
             idDocumentUrl: persistedIdDocumentUrl,

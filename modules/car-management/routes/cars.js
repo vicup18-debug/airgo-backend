@@ -4,7 +4,7 @@ const Car = require('../../../models/cars');
 const jwt = require('jsonwebtoken');
 const User = require('../../../models/user');
 const { authMiddleware, requireAppAccess, superadminMiddleware } = require('../../../middleware/auth');
-const { compatibleRole, createMembership, membershipsForUser, profileForRegistration } = require('../../../services/appAccess');
+const { compatibleRole, membershipsForUser } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 
@@ -108,62 +108,29 @@ router.get('/:id', async (req, res, next) => {
     }
 });
 
-// Helper to handle driver creation/update
-async function handleDriverAssignment(body, carData, partnerId = '') {
+// Driver details on a car. A car-hire owner's drivers are managed by the owner, not Airgo: they get
+// no Airgo account, profile or dashboard, so the owner only gives the driver's name (and optionally a
+// phone number customers can call). Only Airgo admins may put an existing Airgo driver account on a
+// car (for example an Airgo fleet car), and never create one from here.
+async function handleDriverAssignment(body, carData, { isAdmin = false } = {}) {
+    if (body.driverName !== undefined) carData.driverName = String(body.driverName || '').trim();
+    if (body.driverPhone !== undefined) carData.driverPhone = String(body.driverPhone || '').trim();
     if (body.driverEmail === '') {
         carData.driverId = '';
-        carData.driverName = '';
         carData.driverEmail = '';
-        carData.driverPhone = '';
         return;
     }
-    if (body.driverEmail) {
-        const email = body.driverEmail.trim().toLowerCase();
-        let driverUser = await User.findOne({ email });
-        const bcrypt = require('bcryptjs');
-        if (!driverUser) {
-            // New driver accounts need a real password from the partner; never fall back to a shared default.
-            const password = typeof body.driverPassword === 'string' ? body.driverPassword : '';
-            if (password.length < 8) {
-                const error = new Error('Set a password of at least 8 characters for the new driver.');
-                error.status = 400;
-                throw error;
-            }
-            const salt = await bcrypt.genSalt(10);
-            const hashedPassword = await bcrypt.hash(password, salt);
-            driverUser = new User({
-                name: body.driverName || 'Driver',
-                email: email,
-                password: hashedPassword,
-                phoneNumber: body.driverPhone || '',
-                role: 'driver',
-                isEmailVerified: true,
-                isActive: true,
-                isApproved: false,
-                partnerId: partnerId || ''
-            });
-            await driverUser.save();
-        } else {
-            // Never replace an existing customer's role or password when a fleet assigns them.
-            // Vehicle access is an independent membership that still requires approval.
-            if (!driverUser.phoneNumber && body.driverPhone) driverUser.phoneNumber = body.driverPhone;
-            if (partnerId && !driverUser.partnerId) driverUser.partnerId = partnerId;
-            await driverUser.save();
-        }
-        const access = { app: 'vehicle', role: 'driver' };
-        await createMembership(driverUser, access, {
-            status: driverUser.isApproved === true && driverUser.role === 'driver' ? 'approved' : 'pending',
-            metadata: { assignedByPartnerId: partnerId || null },
-            profile: profileForRegistration(driverUser, access, {
-                city: body.city || driverUser.city,
-                driversLicenseUrl: body.driversLicenseUrl || ''
-            })
-        });
-        carData.driverId = driverUser._id.toString();
-        carData.driverName = driverUser.name;
-        carData.driverEmail = driverUser.email;
-        carData.driverPhone = driverUser.phoneNumber;
+    if (!isAdmin || !body.driverEmail) return;
+    const driverUser = await User.findOne({ email: String(body.driverEmail).trim().toLowerCase() });
+    if (!driverUser) {
+        const error = new Error('No Airgo driver account uses that email.');
+        error.status = 400;
+        throw error;
     }
+    carData.driverId = driverUser._id.toString();
+    carData.driverName = carData.driverName || driverUser.name;
+    carData.driverEmail = driverUser.email;
+    carData.driverPhone = carData.driverPhone || driverUser.phoneNumber || '';
 }
 
 // POST a new car (Superadmin/Partner)
@@ -196,9 +163,11 @@ router.post('/', authMiddleware, vehicleManagerAccess, async (req, res) => {
             carData.netPrice = Math.round(retail * 0.89);
         }
 
-        // Intercept driver details and create/update User profile
-        await handleDriverAssignment(req.body, carData, carData.partnerId);
+        const isAdmin = ['admin', 'superadmin'].includes(req.identityRole || req.user.role);
+        delete carData.driverId;
+        delete carData.driverEmail;
         delete carData.driverPassword;
+        await handleDriverAssignment(req.body, carData, { isAdmin });
 
         const newCar = new Car(carData);
         const savedCar = await newCar.save();
@@ -300,15 +269,7 @@ router.put('/:id', authMiddleware, vehicleManagerAccess, carOwnerOrAdmin, async 
         if (req.body.location !== undefined) updates.location = req.body.location;
         if (req.body.state !== undefined) updates.state = req.body.state;
 
-        // Intercept driver details update
-        if (req.body.driverEmail !== undefined) {
-            const currentCar = await Car.findById(req.params.id);
-            const partnerId = currentCar ? currentCar.partnerId : '';
-            await handleDriverAssignment(req.body, updates, partnerId);
-        } else {
-            if (req.body.driverName !== undefined) updates.driverName = req.body.driverName;
-            if (req.body.driverPhone !== undefined) updates.driverPhone = req.body.driverPhone;
-        }
+        await handleDriverAssignment(req.body, updates, { isAdmin: ['admin', 'superadmin'].includes(req.identityRole || req.user.role) });
 
         const updatedCar = await Car.findByIdAndUpdate(req.params.id, updates, { new: true });
         res.status(200).json({ message: "Car updated!", car: updatedCar });

@@ -38,6 +38,28 @@ router.post('/push-tokens', authMiddleware, async (req, res) => {
     }
 });
 
+// Sends a test notification to the signed-in person's own devices for one app and reports what
+// happened to each device, so "notifications aren't arriving" can be checked from the phone.
+router.post('/push-test', authMiddleware, async (req, res) => {
+    try {
+        const app = PUSH_APPS.has(req.body?.app) ? req.body.app : 'client';
+        const { sendPushNotification, isPushReady } = require('../../utils/firebase');
+        const user = await User.findById(req.user._id).select('pushTokens').lean();
+        const devices = (user?.pushTokens || []).filter(item => item.app === app)
+            .map(item => ({ provider: item.provider, platform: item.platform, updatedAt: item.updatedAt }));
+        const results = await sendPushNotification(String(req.user._id), '🔔 Airgo test notification',
+            'If you can see this, notifications are working on this phone.', { type: 'test', targetApp: app });
+        res.json({
+            app, firebaseReady: isPushReady(), devices, results,
+            delivered: results.some(item => item.ok),
+            message: !devices.length ? 'This account has no device registered for notifications in this app yet. Open the app while signed in and allow notifications.'
+                : results.some(item => item.ok) ? 'Test notification sent.' : 'The test notification could not be sent. See results for the reason.'
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'Could not send a test notification.' });
+    }
+});
+
 router.delete('/push-tokens', authMiddleware, async (req, res) => {
     try {
         const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
