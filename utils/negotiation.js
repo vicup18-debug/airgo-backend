@@ -4,11 +4,11 @@
 //   can only accept or decline, so a negotiation cannot go back and forth forever. A car-hire
 //   owner's first price is their opening price, not a counter.
 // - When a driver or owner is waiting on the customer (their bid or counter-offer), the customer has
-//   10 minutes to answer a ride or delivery price, and 12 hours to answer a car-hire price, before it
+//   10 minutes to answer a ride or delivery price, and 1 hour to answer a car-hire price, before it
 //   is cancelled automatically. The driver/owner can cancel sooner.
 const MAX_COUNTERS_PER_SIDE = 2;
 const CUSTOMER_REPLY_WINDOW_MS = 10 * 60 * 1000;
-const CAR_HIRE_REPLY_WINDOW_MS = 12 * 60 * 60 * 1000;
+const CAR_HIRE_REPLY_WINDOW_MS = 60 * 60 * 1000;
 
 const isCarHireNegotiation = booking => Boolean(booking && !booking.rideRequestId && booking.itemType === 'car' && booking.isOffer);
 // Both ride-request bookings AND car-hire offer bookings are price negotiations.

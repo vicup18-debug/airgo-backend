@@ -23,7 +23,7 @@ test('stays keep unlimited counters, while car hire offer bookings enforce limit
     assert.match(counterBlockReason(carHire, 'client'), /both of your counter-offers/);
 });
 
-test('a ride price waiting on the customer cancels after 10 minutes, a car-hire price after 12 hours', () => {
+test('a ride price waiting on the customer cancels after 10 minutes, a car-hire price after 1 hour', () => {
     const sent = new Date('2026-10-09T12:00:00.000Z');
     const booking = { rideRequestId: 'r1', offerStatus: 'Pending Client', negotiationUpdatedAt: sent };
     assert.equal(customerReplyDeadline(booking).getTime(), sent.getTime() + CUSTOMER_REPLY_WINDOW_MS);

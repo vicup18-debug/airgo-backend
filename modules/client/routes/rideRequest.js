@@ -926,7 +926,7 @@ router.put('/:id/cancel', async (req, res) => {
 const autoCancelPendingRideRequests = async () => {
     try {
         // A driver's or rider's price the customer has not answered in 10 minutes (a car-hire
-        // owner's price: 12 hours) is cancelled.
+        // owner's price: 1 hour) is cancelled.
         const unanswered = await Booking.find(expiredCustomerReplyQuery()).limit(100);
         for (const booking of unanswered) {
             booking.offerStatus = 'Rejected';
@@ -939,10 +939,10 @@ const autoCancelPendingRideRequests = async () => {
             if (ioInstance) ioInstance.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
             if (isCarHireNegotiation(booking)) {
                 await require('./booking').releaseInventory(booking).catch(() => undefined);
-                sendPushNotification(String(booking.partnerId), 'Hire request expired', `The customer did not answer your price for ${booking.itemName || 'your car'} within 12 hours, so the request was closed.`, {
+                sendPushNotification(String(booking.partnerId), 'Hire request expired', `The customer did not answer your price for ${booking.itemName || 'your car'} within 1 hour, so the request was closed.`, {
                     bookingId: String(booking._id), type: 'offer_expired', targetApp: 'vehicle', click_action: '/car-hire'
                 }).catch(() => undefined);
-                sendPushNotification(String(booking.userId), 'Car hire request closed', `You did not answer the owner's price for ${booking.itemName || 'the car'} within 12 hours, so the request was closed. Send a new request to try again.`, {
+                sendPushNotification(String(booking.userId), 'Car hire request closed', `You did not answer the owner's price for ${booking.itemName || 'the car'} within 1 hour, so the request was closed. Send a new request to try again.`, {
                     bookingId: String(booking._id), type: 'hire_expired', targetApp: 'client'
                 }).catch(() => undefined);
                 continue;
