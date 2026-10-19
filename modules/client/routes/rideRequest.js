@@ -1,5 +1,5 @@
 const express = require('express');
-const { walletBlockReason } = require('../../../utils/driverWallet');
+const { walletBlockReason, trackRideLocation } = require('../../../utils/driverWallet');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -358,6 +358,7 @@ router.get('/available', async (req, res) => {
                         coordinates: [driverLon, driverLat]
                     }
                 }).catch(err => console.error("Error updating driver location from available query:", err));
+                trackRideLocation(user._id, [driverLon, driverLat]).catch(err => console.error('Ride location tracking failed:', err.message));
             }
 
             const hasValidDriverCoords = !isNaN(driverLat) && !isNaN(driverLon) && (driverLat !== 0 || driverLon !== 0);
@@ -960,6 +961,15 @@ router.put('/:id/cancel', async (req, res) => {
             return res.status(403).json({ message: "Forbidden. Only the client can cancel the request." });
         }
 
+        // Once the trip is under way (or done) it can no longer be cancelled from here.
+        const underway = await Booking.exists({
+            rideRequestId: rideRequest._id.toString(),
+            $or: [{ tripStartedAt: { $exists: true, $ne: null } }, { status: { $in: ['Trip Start Pending', 'Trip Started', 'Trip End Pending', 'Trip Ended', 'Completed'] } }]
+        });
+        if (underway) {
+            return res.status(409).json({ code: 'TRIP_UNDERWAY', message: "This trip has already started, so it can't be cancelled." });
+        }
+
         rideRequest.status = 'cancelled';
         await rideRequest.save();
 
@@ -977,6 +987,8 @@ router.put('/:id/cancel', async (req, res) => {
         for (let b of activeBookings) {
             b.status = 'Cancelled';
             b.offerStatus = 'Rejected';
+            b.cancelledBy = isClient ? 'client' : 'admin';
+            b.cancelledAt = new Date();
             await b.save();
             if (io) {
                 io.to('drivers_room').emit('booking_cancelled', { bookingId: b._id.toString() });
@@ -1004,6 +1016,8 @@ const autoCancelPendingRideRequests = async () => {
         for (const booking of unanswered) {
             booking.offerStatus = 'Rejected';
             booking.status = 'Cancelled';
+            booking.cancelledBy = 'system';
+            booking.cancelledAt = new Date();
             const saved = await booking.save().then(() => true).catch(err => {
                 console.error(`Could not expire unanswered offer ${booking._id}:`, err.message);
                 return false;
@@ -1044,6 +1058,8 @@ const autoCancelPendingRideRequests = async () => {
         for (const booking of staleNegotiations) {
             booking.offerStatus = 'Rejected';
             booking.status = 'Cancelled';
+            booking.cancelledBy = 'system';
+            booking.cancelledAt = new Date();
             await booking.save().catch(err => console.error(`Could not expire negotiation ${booking._id}:`, err.message));
             if (ioInstance) ioInstance.to(`booking_${booking._id}`).emit('booking_cancelled', { bookingId: booking._id.toString() });
         }

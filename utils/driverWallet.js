@@ -191,11 +191,136 @@ async function chargeRideCommission(booking) {
     return entry;
 }
 
-/** Gives the commission back when a ride it was taken for is cancelled. */
+// Rides are paid in cash or by transfer straight to the driver, so a cancellation alone does not prove the
+// trip never happened. The commission taken at acceptance is refunded only in two cases:
+//  1. Change of mind: the customer (or Airgo) cancels within 10 minutes of acceptance, before the driver
+//     has marked arrival.
+//  2. At the pickup: the driver has marked arrival and was still at the pickup when the ride was
+//     cancelled, by either side. A driver cancelling (no-show) must have waited at least 5 minutes.
+// Even then it is kept if Drive showed the driver at the drop-off after reaching the pickup, and a driver
+// gets at most 3 automatic refunds in 7 days. Everything else keeps the commission; an admin can still
+// credit a genuine case back from Driver wallets.
+const CHANGE_OF_MIND_MS = 10 * 60 * 1000;
+const NO_SHOW_WAIT_MS = 5 * 60 * 1000;
+const NEAR_METRES = 300;
+const MAX_REFUNDS_PER_WEEK = 3;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+// The last location must have been sent around or after arrival to count as "still at the pickup".
+// (Drive only sends a location when the phone moves, so a driver waiting in place sends nothing new.)
+const ARRIVAL_LOCATION_SLACK_MS = 5 * 60 * 1000;
+
+const validPoint = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite) && !(point[0] === 0 && point[1] === 0);
+
+function metresBetween([lon1, lat1], [lon2, lat2]) {
+    const rad = Math.PI / 180;
+    const h = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
+        Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+    return 6371000 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+const pointsOf = (booking) => ({
+    pickup: validPoint(booking.pickupCoords?.coordinates) ? booking.pickupCoords.coordinates : null,
+    dropoff: validPoint(booking.dropoffCoords?.coordinates) ? booking.dropoffCoords.coordinates : null
+});
+// Pickup and drop-off far enough apart that "at the drop-off" can't just mean "still at the pickup".
+const separated = ({ pickup, dropoff }) => Boolean(pickup && dropoff && metresBetween(pickup, dropoff) > 2 * NEAR_METRES);
+
+/**
+ * Called with each location Drive sends: remembers when the driver first reached the pickup of each ride
+ * in progress, and how close they have come to its drop-off since then.
+ */
+async function trackRideLocation(driverId, coordinates, at = new Date()) {
+    if (!validPoint(coordinates)) return;
+    const Booking = require('../models/booking');
+    const rides = await Booking.find({
+        driverId: String(driverId), itemType: 'car', rideRequestId: { $exists: true, $nin: [null, ''] },
+        status: { $in: ['Accepted', 'Confirmed', 'Trip Start Pending', 'Trip Started', 'Trip End Pending'] }
+    }).select('pickupCoords dropoffCoords reachedPickupAt driverArrivedAt closestToDropoffMeters').lean();
+    for (const ride of rides) {
+        const points = pointsOf(ride);
+        const update = {};
+        if (!ride.reachedPickupAt && points.pickup && metresBetween(coordinates, points.pickup) <= NEAR_METRES) {
+            update.$set = { reachedPickupAt: at };
+        }
+        const pickedUp = ride.reachedPickupAt || ride.driverArrivedAt || update.$set;
+        if (pickedUp && separated(points)) {
+            update.$min = { closestToDropoffMeters: Math.round(metresBetween(coordinates, points.dropoff)) };
+        }
+        if (Object.keys(update).length) await Booking.updateOne({ _id: ride._id }, update);
+    }
+}
+
+/** Why Airgo keeps the commission on a cancelled ride, or null to refund it (rules above). */
+async function refundWithheldReason(booking, charge) {
+    if (booking.tripStartedAt) return 'The trip had already started.';
+    const User = require('../models/user');
+    const Booking = require('../models/booking');
+    const DriverWalletTransaction = require('../models/driverWalletTransaction');
+    // Re-read the trail recorded from Drive's location updates (the saved copy may predate them).
+    const trail = await Booking.findById(booking._id).select('reachedPickupAt closestToDropoffMeters').lean().catch(() => null);
+    const reachedPickupAt = trail?.reachedPickupAt || booking.reachedPickupAt;
+    const closestToDropoff = trail?.closestToDropoffMeters ?? booking.closestToDropoffMeters;
+    const driver = await User.findById(booking.driverId).select('currentLocation locationUpdatedAt').lean();
+    const here = validPoint(driver?.currentLocation?.coordinates) ? driver.currentLocation.coordinates : null;
+    const hereAt = driver?.locationUpdatedAt ? new Date(driver.locationUpdatedAt).getTime() : 0;
+    const points = pointsOf(booking);
+    const cancelledAt = new Date(booking.cancelledAt || booking.updatedAt || Date.now()).getTime();
+    const arrivedAt = booking.driverArrivedAt ? new Date(booking.driverArrivedAt).getTime() : null;
+
+    // The driver went from the pickup to the drop-off: the trip happened, whoever pressed cancel.
+    const atDropoffNow = here && separated(points) && (reachedPickupAt || arrivedAt) && hereAt >= cancelledAt - 15 * 60 * 1000 &&
+        metresBetween(here, points.dropoff) <= NEAR_METRES;
+    if ((Number.isFinite(closestToDropoff) && closestToDropoff <= NEAR_METRES) || atDropoffNow) {
+        return 'The driver reached the drop-off after picking up, so the trip took place.';
+    }
+
+    let refundable;
+    if (arrivedAt) {
+        const stillAtPickup = here && points.pickup && hereAt >= arrivedAt - ARRIVAL_LOCATION_SLACK_MS &&
+            metresBetween(here, points.pickup) <= NEAR_METRES;
+        if (!stillAtPickup) return 'The driver was no longer at the pickup when the trip was cancelled.';
+        if (booking.cancelledBy === 'partner' && cancelledAt - arrivedAt < NO_SHOW_WAIT_MS) {
+            return 'The driver cancelled less than 5 minutes after arriving at the pickup.';
+        }
+        refundable = true;
+    } else {
+        if (booking.cancelledBy === 'partner') return 'The driver cancelled the trip after accepting it.';
+        const acceptedAt = new Date(charge?.completedAt || charge?.createdAt || cancelledAt).getTime();
+        if (cancelledAt - acceptedAt > CHANGE_OF_MIND_MS) {
+            return 'The trip was cancelled more than 10 minutes after the driver accepted it, before they arrived.';
+        }
+        refundable = true;
+    }
+
+    if (refundable && charge?.driverId) {
+        const recent = await DriverWalletTransaction.countDocuments({
+            driverId: charge.driverId, type: 'refund', reference: /^REF-/, createdAt: { $gte: new Date(Date.now() - WEEK_MS) }
+        });
+        if (recent >= MAX_REFUNDS_PER_WEEK) {
+            return 'You have already had 3 cancellation refunds in the last 7 days. Contact Airgo support if this one should be refunded.';
+        }
+    }
+    return null;
+}
+
+/** Gives the commission back when a ride it was taken for is cancelled (see refundWithheldReason). */
 async function refundRideCommission(booking) {
     const DriverWalletTransaction = require('../models/driverWalletTransaction');
     const charge = await DriverWalletTransaction.findOne({ reference: `COM-${booking._id}`, status: 'success' });
     if (!charge) return null;
+    if (await DriverWalletTransaction.exists({ reference: `REF-${booking._id}` })) return null;
+    const withheld = await refundWithheldReason(booking, charge);
+    if (withheld) {
+        if (booking.commissionRefundWithheld !== withheld) {
+            const Booking = require('../models/booking');
+            await Booking.updateOne({ _id: booking._id }, { $set: { commissionRefundWithheld: withheld } });
+            const { sendPushNotification } = require('./firebase');
+            sendPushNotification(String(charge.driverId), 'Commission not refunded',
+                `${withheld} The ₦${Number(charge.amount).toLocaleString('en-NG')} commission for ${routeLabel(booking)} stays with Airgo. Contact support if this is wrong.`,
+                { bookingId: String(booking._id), type: 'commission_withheld', targetApp: 'vehicle', click_action: '/driver' }).catch(() => undefined);
+        }
+        return null;
+    }
     const entry = await recordOnce({
         driverId: charge.driverId, type: 'refund', amount: charge.amount, reference: `REF-${booking._id}`,
         description: `Refund · cancelled ${routeLabel(booking)}`
@@ -242,5 +367,6 @@ async function syncRideCommission(booking) {
 module.exports = {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
     walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps,
-    fareOf, commissionFor, isWalletRide, walletBlockReason, adjustBalance, chargeRideCommission, refundRideCommission, syncRideCommission
+    fareOf, commissionFor, isWalletRide, walletBlockReason, adjustBalance, chargeRideCommission, refundRideCommission, syncRideCommission,
+    refundWithheldReason, trackRideLocation
 };

@@ -20,7 +20,7 @@ const { counterBlockReason, recordCounter } = require('../../../utils/negotiatio
 const { hireAssignment, hireSchedule } = require('../../../utils/hireDriver');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason
+    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason, trackRideLocation
 } = require('../../../utils/driverWallet');
 // Offers still being negotiated with the passenger are not trips yet.
 const NEGOTIATING = ['Pending Partner', 'Pending Client'];
@@ -274,6 +274,7 @@ router.put('/location', async (req, res) => {
         }
         const currentLocation = { type: 'Point', coordinates: [longitude, latitude] };
         await User.findByIdAndUpdate(req.user._id, { currentLocation, locationUpdatedAt: new Date() });
+        trackRideLocation(req.user._id, currentLocation.coordinates).catch(err => console.error('Ride location tracking failed:', err.message));
         res.json({ message: 'Driver location updated.', currentLocation });
     } catch (error) {
         res.status(500).json({ message: 'Could not update driver location.', error: error.message });
@@ -544,6 +545,8 @@ router.put('/bookings/:id/counter-offer', async (req, res) => {
         } else if (action === 'reject') {
             booking.offerStatus = 'Rejected';
             booking.status = 'Cancelled';
+            booking.cancelledBy = 'partner';
+            booking.cancelledAt = new Date();
         } else {
             const fare = Number(req.body.fare);
             if (!Number.isFinite(fare) || fare <= 0) return res.status(400).json({ message: 'A valid fare is required.' });

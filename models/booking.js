@@ -73,6 +73,14 @@ const bookingSchema = new mongoose.Schema({
     refundStatus: { type: String },
     refundAmount: { type: Number },
     cancelledAt: { type: Date },
+    // Who cancelled: 'client' (customer), 'partner' (driver, rider or owner), 'system' (expiry) or 'admin'.
+    cancelledBy: { type: String },
+    // From Drive's location updates on a ride: when the driver first got to the pickup, and the closest (m)
+    // they came to the drop-off after that. Used to tell whether a cancelled ride actually took place.
+    reachedPickupAt: { type: Date },
+    closestToDropoffMeters: { type: Number },
+    // Why Airgo kept the driver's commission on this cancelled ride, when it did.
+    commissionRefundWithheld: { type: String },
     escrowHold: {
         type: Boolean,
         default: true

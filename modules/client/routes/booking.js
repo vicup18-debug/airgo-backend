@@ -400,6 +400,8 @@ const autoCancelPendingBookings = async () => {
                 try {
                     await releaseInventory(booking);
                     booking.status = 'Cancelled';
+                    booking.cancelledBy = 'system';
+                    booking.cancelledAt = new Date();
                     await booking.save();
                     
                     // Broadcast WebSocket updates to client and driver rooms
@@ -482,6 +484,8 @@ const autoCancelUnpaidBids = async () => {
                 try {
                     await releaseInventory(booking);
                     booking.status = 'Cancelled';
+                    booking.cancelledBy = 'system';
+                    booking.cancelledAt = new Date();
                     await booking.save();
                     
                     // Broadcast WebSocket updates
@@ -2111,6 +2115,10 @@ router.put('/:id/status', async (req, res) => {
         }
 
         booking.status = status;
+        if (status === 'Cancelled' && oldStatus !== 'Cancelled') {
+            booking.cancelledBy = 'admin';
+            booking.cancelledAt = new Date();
+        }
         if (paymentReference) {
             booking.paymentReference = paymentReference;
         }
@@ -2811,6 +2819,8 @@ function applyOfferChange(booking, actor, { offerStatus, counterPrice }) {
         if (!open && !withdrawable) return 'There is no open offer to decline.';
         booking.offerStatus = 'Rejected';
         booking.status = 'Cancelled';
+        booking.cancelledBy = actor === 'client' ? 'client' : 'partner';
+        booking.cancelledAt = new Date();
         return null;
     }
     if (offerStatus === 'Accepted') {

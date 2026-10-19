@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const User = require('../models/user');
 const DriverWalletTransaction = require('../models/driverWalletTransaction');
+const Booking = require('../models/booking');
 const wallet = require('../utils/driverWallet');
 
 test('top-up amounts must be whole naira within the allowed range', () => {
@@ -80,6 +81,10 @@ test('accepted rides are charged once and refunded once when cancelled', async (
         return entry;
     });
     t.mock.method(DriverWalletTransaction, 'findOne', async ({ reference }) => entries.get(reference) || null);
+    t.mock.method(DriverWalletTransaction, 'exists', async ({ reference }) => entries.has(reference));
+    t.mock.method(User, 'findById', () => ({ select: () => ({ lean: async () => ({ _id: 'd1' }) }) }));
+    t.mock.method(Booking, 'findById', () => ({ select: () => ({ lean: () => Promise.resolve(null) }) }));
+    t.mock.method(DriverWalletTransaction, 'countDocuments', async () => 0);
     t.mock.method(User, 'findByIdAndUpdate', async (_id, update) => {
         driver.driverWalletBalance += update.$inc.driverWalletBalance;
         return driver;
@@ -90,8 +95,8 @@ test('accepted rides are charged once and refunded once when cancelled', async (
     assert.equal(driver.driverWalletBalance, 505);
     assert.equal(entries.get('COM-b1').description, 'Commission · Wuse 2 to Jabi');
 
-    await wallet.syncRideCommission({ ...ride, status: 'Cancelled' });
-    await wallet.syncRideCommission({ ...ride, status: 'Cancelled' });
+    await wallet.syncRideCommission({ ...ride, status: 'Cancelled', cancelledBy: 'client' });
+    await wallet.syncRideCommission({ ...ride, status: 'Cancelled', cancelledBy: 'client' });
     assert.equal(driver.driverWalletBalance, 1000);
 
     const oldRide = { ...ride, _id: 'b0', createdAt: new Date('2026-10-01T10:00:00.000Z') };
@@ -158,4 +163,98 @@ test('a top-up that is still being paid is not marked failed, and a late success
     const result = await wallet.verifyTopUp('AGD-d7-abc');
     assert.equal(result.status, 'success');
     assert.deepEqual(claimedFilter.status, { $in: ['pending', 'failed'] });
+});
+
+test('cancellation refunds follow the two refund cases, the drop-off trail and the weekly limit', async (t) => {
+    // Pickup in Wuse 2, drop-off in Jabi (about 4 km apart).
+    const PICKUP = [7.4700, 9.0800];
+    const DROPOFF = [7.4300, 9.0650];
+    const NEAR_PICKUP = [7.4710, 9.0805];
+    const now = Date.now();
+    const min = (n) => n * 60000;
+    const charge = { driverId: 'd9', amount: 440, completedAt: new Date(now - min(5)) };
+    const base = {
+        _id: 'b9', itemType: 'car', rideRequestId: 'r', driverId: 'd9', status: 'Cancelled', totalPrice: '4000', commissionAmount: 440,
+        itemName: 'Taxi Ride: Wuse 2 ➔ Jabi', createdAt: new Date('2026-10-06T10:00:00.000Z'), cancelledAt: new Date(now),
+        pickupCoords: { type: 'Point', coordinates: PICKUP }, dropoffCoords: { type: 'Point', coordinates: DROPOFF }
+    };
+    let driverAt = PICKUP;
+    let locatedAt = new Date(now);
+    let trail = null;
+    let refundsThisWeek = 0;
+    t.mock.method(User, 'findById', () => ({ select: () => ({ lean: async () => ({ _id: 'd9', currentLocation: { coordinates: driverAt }, locationUpdatedAt: locatedAt }) }) }));
+    t.mock.method(Booking, 'findById', () => ({ select: () => ({ lean: () => Promise.resolve(trail) }) }));
+    t.mock.method(DriverWalletTransaction, 'countDocuments', async () => refundsThisWeek);
+    const reason = (fields, withCharge = charge) => wallet.refundWithheldReason({ ...base, ...fields }, withCharge);
+
+    // Case 1: change of mind.
+    driverAt = [7.50, 9.10]; // driver still on the way
+    assert.equal(await reason({ cancelledBy: 'client' }), null, 'customer cancels 5 min after acceptance: refunded');
+    assert.equal(await reason({ cancelledBy: 'admin' }), null, 'Airgo cancels early: refunded');
+    assert.match(await reason({ cancelledBy: 'client' }, { ...charge, completedAt: new Date(now - min(25)) }), /more than 10 minutes/,
+        'customer cancels 25 min after acceptance, driver never arrived (late, or a trip done off the app): kept');
+    assert.match(await reason({ cancelledBy: 'partner' }), /driver cancelled the trip/, 'driver backs out: kept');
+
+    // Case 2: at the pickup.
+    driverAt = NEAR_PICKUP;
+    const arrived = (ago) => ({ driverArrivedAt: new Date(now - min(ago)) });
+    locatedAt = new Date(now - min(8)); // last update as they pulled up (a parked phone sends no new location)
+    assert.equal(await reason({ cancelledBy: 'partner', ...arrived(7) }), null, 'no-show after 7 min, still at pickup: refunded');
+    locatedAt = new Date(now - min(2));
+    assert.equal(await reason({ cancelledBy: 'client', ...arrived(1) }), null, 'customer cancels while driver waits at pickup: refunded');
+    assert.match(await reason({ cancelledBy: 'partner', ...arrived(2) }), /less than 5 minutes/, 'driver gives up after 2 min: kept');
+    locatedAt = new Date(now - min(40));
+    assert.match(await reason({ cancelledBy: 'partner', ...arrived(7) }), /no longer at the pickup/, 'no location since well before arrival: kept');
+    locatedAt = new Date(now);
+    driverAt = [7.45, 9.07];
+    assert.match(await reason({ cancelledBy: 'client', ...arrived(15) }), /no longer at the pickup/, 'driver left the pickup with the customer: kept');
+
+    // The drop-off trail beats both cases.
+    driverAt = NEAR_PICKUP;
+    trail = { reachedPickupAt: new Date(now - min(30)), closestToDropoffMeters: 120 };
+    assert.match(await reason({ cancelledBy: 'partner', ...arrived(30) }), /reached the drop-off/, 'drove to the drop-off and came back for a "no-show": kept');
+    assert.match(await reason({ cancelledBy: 'client' }), /reached the drop-off/, 'customer cancels after a trip done without pressing anything: kept');
+    trail = null;
+    driverAt = DROPOFF;
+    assert.match(await reason({ cancelledBy: 'client', ...arrived(20) }), /reached the drop-off/, 'at the drop-off when cancelled: kept');
+    assert.equal(await reason({ cancelledBy: 'client' }), null, 'accepted from near the drop-off, never went to the pickup, customer cancels early: refunded');
+
+    // Trip started, and the weekly limit.
+    assert.match(await reason({ cancelledBy: 'client', tripStartedAt: new Date(now - min(3)) }), /already started/);
+    driverAt = [7.50, 9.10];
+    refundsThisWeek = 3;
+    assert.match(await reason({ cancelledBy: 'client' }), /3 cancellation refunds in the last 7 days/, 'fourth refund in a week: kept');
+});
+
+test('Drive location updates record reaching the pickup and the closest approach to the drop-off', async (t) => {
+    const ride = { _id: 'b7', pickupCoords: { coordinates: [7.47, 9.08] }, dropoffCoords: { coordinates: [7.43, 9.065] } };
+    const updates = [];
+    t.mock.method(Booking, 'find', () => ({ select: () => ({ lean: async () => [{ ...ride, ...(updates.length ? { reachedPickupAt: new Date() } : {}) }] }) }));
+    t.mock.method(Booking, 'updateOne', async (_filter, update) => { updates.push(update); });
+    await wallet.trackRideLocation('d7', [7.50, 9.10]);           // on the way: nothing to record
+    assert.equal(updates.length, 0);
+    await wallet.trackRideLocation('d7', [7.4705, 9.0802]);       // at the pickup
+    assert.ok(updates[0].$set.reachedPickupAt);
+    await wallet.trackRideLocation('d7', [7.4301, 9.0651]);       // at the drop-off
+    assert.ok(updates[1].$min.closestToDropoffMeters < 50);
+});
+
+test('a withheld refund is recorded on the booking, not credited', async (t) => {
+    const entries = new Map([['COM-b5', { driverId: 'd5', amount: 440, reference: 'COM-b5', status: 'success', completedAt: new Date() }]]);
+    const updates = [];
+    let credited = 0;
+    t.mock.method(DriverWalletTransaction, 'findOne', async ({ reference }) => entries.get(reference) || null);
+    t.mock.method(DriverWalletTransaction, 'exists', async ({ reference }) => entries.has(reference));
+    t.mock.method(DriverWalletTransaction, 'countDocuments', async () => 0);
+    t.mock.method(DriverWalletTransaction, 'create', async () => { credited += 1; return { save: async () => {} }; });
+    t.mock.method(User, 'findById', () => ({ select: () => ({ lean: async () => ({ _id: 'd5' }) }) }));
+    t.mock.method(Booking, 'findById', () => ({ select: () => ({ lean: () => Promise.resolve(null) }) }));
+    t.mock.method(Booking, 'updateOne', async (filter, update) => { updates.push(update.$set); });
+    const result = await wallet.syncRideCommission({
+        _id: 'b5', itemType: 'car', rideRequestId: 'r5', driverId: 'd5', status: 'Cancelled', cancelledBy: 'partner',
+        totalPrice: '4000', commissionAmount: 440, itemName: 'Taxi Ride: A ➔ B', createdAt: new Date('2026-10-06T10:00:00.000Z')
+    });
+    assert.equal(result, null);
+    assert.equal(credited, 0);
+    assert.match(updates[0].commissionRefundWithheld, /driver cancelled/);
 });

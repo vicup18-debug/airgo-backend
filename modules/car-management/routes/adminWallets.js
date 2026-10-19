@@ -5,12 +5,21 @@ const DriverWalletTransaction = require('../../../models/driverWalletTransaction
 const { authMiddleware, superadminMiddleware } = require('../../../middleware/auth');
 const { walletBalance, verifyTopUp, adjustBalance, MIN_ONLINE_BALANCE } = require('../../../utils/driverWallet');
 const AuditLog = require('../../../models/auditLog');
+const AppMembership = require('../../../models/appMembership');
+const mongoose = require('mongoose');
 const { requireDisbursementPin } = require('../../../utils/disbursementPin');
 
 // Airgo HQ: every driver-wallet payment (top ups, commissions, refunds, manual adjustments).
 router.use(authMiddleware, superadminMiddleware);
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Only Airgo Drive drivers and dispatch riders have a prepaid wallet. Customers, hotel partners and car
+// owners don't, so they never appear here and their accounts can't be credited or debited.
+async function walletHolders() {
+    const memberIds = await AppMembership.distinct('userId', { app: 'vehicle', role: { $in: ['driver', 'dispatcher'] } });
+    return { isDeleted: { $ne: true }, $or: [{ role: 'driver' }, { _id: { $in: memberIds } }] };
+}
 
 async function driversMatching(q) {
     if (!q) return null;
@@ -61,7 +70,8 @@ router.get('/transactions', async (req, res) => {
 router.get('/drivers', async (req, res) => {
     try {
         const pattern = req.query.q ? new RegExp(escapeRegex(String(req.query.q).trim()), 'i') : null;
-        const filter = pattern ? { $or: [{ name: pattern }, { email: pattern }, { phoneNumber: pattern }] } : { role: 'driver' };
+        const holders = await walletHolders();
+        const filter = pattern ? { $and: [holders, { $or: [{ name: pattern }, { email: pattern }, { phoneNumber: pattern }] }] } : holders;
         const drivers = await User.find(filter).select('name email phoneNumber driverWalletBalance isOnline role').sort({ name: 1 }).limit(50).lean();
         res.json({ drivers: drivers.map(driver => ({ ...driver, balance: walletBalance(driver) })) });
     } catch (error) {
@@ -95,6 +105,14 @@ router.post('/drivers/:driverId/adjust', requireDisbursementPin('driver_wallet_a
     try {
         const reason = String(req.body.reason || '').trim();
         if (!reason) return res.status(400).json({ message: 'Give a reason for the adjustment.' });
+        if (!mongoose.isValidObjectId(req.params.driverId)) return res.status(404).json({ message: 'Driver not found.' });
+        const holder = await User.exists({ $and: [{ _id: req.params.driverId }, await walletHolders()] });
+        if (!holder) {
+            return res.status(400).json({
+                code: 'NOT_A_WALLET_HOLDER',
+                message: 'Only Airgo Drive drivers and dispatch riders have a wallet. This account is not one, so it cannot be credited or debited.'
+            });
+        }
         const result = await adjustBalance(req.params.driverId, req.body.amount, reason, req.user.email);
         const admin = req.identity || req.user;
         await AuditLog.create({
