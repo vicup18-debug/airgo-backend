@@ -91,6 +91,8 @@ const userSchema = new mongoose.Schema({
             default: [0, 0]
         }
     },
+    // When currentLocation was last reported, so the customer map only shows drivers whose position is fresh.
+    locationUpdatedAt: { type: Date },
     // How far (km) from a pickup this driver or rider accepts new requests. Set in Airgo Drive.
     requestRadiusKm: { type: Number, default: 5, min: 1, max: 20 },
 

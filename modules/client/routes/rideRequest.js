@@ -2,6 +2,7 @@ const express = require('express');
 const { walletBlockReason } = require('../../../utils/driverWallet');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const User = require('../../../models/user');
 const Booking = require('../../../models/booking');
 const RideRequest = require('../../../models/rideRequest');
@@ -70,6 +71,84 @@ function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return R * c;
 }
+
+// Who gets a request: rides go to drivers, deliveries to dispatch riders (never both). Returns `$or` clauses.
+async function dispatchAudience(isDelivery) {
+    const [membershipDriverIds, dispatcherIds] = await Promise.all([
+        AppMembership.distinct('userId', { app: 'vehicle', role: isDelivery ? 'dispatcher' : 'driver', status: 'approved' }),
+        isDelivery ? Promise.resolve([]) : AppMembership.distinct('userId', { app: 'vehicle', role: 'dispatcher', status: 'approved' })
+    ]);
+    return isDelivery
+        ? [{ _id: { $in: membershipDriverIds } }]
+        : [{ role: 'driver', isApproved: { $ne: false }, _id: { $nin: dispatcherIds } }, { _id: { $in: membershipDriverIds } }];
+}
+
+// Live map of nearby drivers. A driver counts only while online, free (no trip in progress) and recently
+// located, and only if the customer is inside the distance that driver takes requests from: exactly the
+// drivers a new request would reach. Positions are shifted by up to ~60 m and drivers are unnamed, so the
+// map never gives away exactly where a driver is or who they are.
+const NEARBY_FRESH_MS = 3 * 60 * 1000;
+const NEARBY_LIMIT = 15;
+const BUSY_TRIP_STATUSES = [
+    'Pending Escrow', 'Accepted', 'Paid - Escrow Secured', 'Approved for Disbursement',
+    'Paid', 'Confirmed', 'Trip Started', 'Trip Start Pending', 'Trip End Pending'
+];
+
+function blurredDriver(driverId, lat, lon) {
+    const day = new Date().toISOString().slice(0, 10);
+    const digest = crypto.createHash('sha256').update(`${getJwtSecret()}:${driverId}:${day}`).digest();
+    const shift = (byte) => ((byte / 255) * 2 - 1) * 0.00055;
+    return {
+        id: digest.toString('hex').slice(0, 12),
+        latitude: Number((lat + shift(digest[0])).toFixed(5)),
+        longitude: Number((lon + shift(digest[1])).toFixed(5))
+    };
+}
+
+router.get('/nearby-drivers', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Sign in to see drivers near you.' });
+        const lat = Number(req.query.lat);
+        const lon = Number(req.query.lon);
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180 || (lat === 0 && lon === 0)) {
+            return res.status(400).json({ message: 'Valid lat and lon are required.' });
+        }
+        const isDelivery = req.query.type === 'delivery';
+        const [audience, busyDriverIds] = await Promise.all([
+            dispatchAudience(isDelivery),
+            Booking.distinct('driverId', { itemType: 'car', status: { $in: BUSY_TRIP_STATUSES }, offerStatus: { $nin: ['Pending Partner', 'Pending Client'] } })
+        ]);
+        const busy = new Set(busyDriverIds.filter(Boolean).map(String));
+        const candidates = await User.find({
+            isActive: { $ne: false }, isDeleted: { $ne: true }, isOnline: true,
+            locationUpdatedAt: { $gte: new Date(Date.now() - NEARBY_FRESH_MS) },
+            $or: audience
+        }).select('currentLocation requestRadiusKm').lean();
+
+        const nearby = candidates.flatMap((driver) => {
+            const id = String(driver._id);
+            if (id === String(authUser._id) || busy.has(id)) return [];
+            const [dLon, dLat] = driver.currentLocation?.coordinates || [];
+            if (!Number.isFinite(dLat) || !Number.isFinite(dLon) || (dLat === 0 && dLon === 0)) return [];
+            const distanceKm = calculateHaversineDistanceKm(lat, lon, dLat, dLon);
+            return distanceKm <= requestRadiusKm(driver) ? [{ id, dLat, dLon, distanceKm }] : [];
+        }).sort((a, b) => a.distanceKm - b.distanceKm);
+
+        const nearestKm = nearby[0]?.distanceKm;
+        res.json({
+            type: isDelivery ? 'delivery' : 'ride',
+            count: nearby.length,
+            nearestKm: nearestKm === undefined ? null : Number(nearestKm.toFixed(1)),
+            // Roads are ~30% longer than a straight line; ~25 km/h is typical city traffic.
+            etaMinutes: nearestKm === undefined ? null : Math.max(1, Math.round(((nearestKm * 1.3) / 25) * 60)),
+            drivers: nearby.slice(0, NEARBY_LIMIT).map(({ id, dLat, dLon }) => blurredDriver(id, dLat, dLon))
+        });
+    } catch (error) {
+        console.error('Nearby drivers error:', error);
+        res.status(500).json({ message: 'Could not load drivers near you.' });
+    }
+});
 
 // 🟢 1. POST: Create a RideRequest (Client initiates "Where to?")
 router.post('/', async (req, res) => {
@@ -170,14 +249,7 @@ router.post('/', async (req, res) => {
             const [pickupLon, pickupLat] = parsedPickupCoords.coordinates;
             try {
                 // Rides go to drivers, deliveries to dispatch riders.
-                const isDelivery = requestType === 'delivery';
-                const [membershipDriverIds, dispatcherIds] = await Promise.all([
-                    AppMembership.distinct('userId', { app: 'vehicle', role: isDelivery ? 'dispatcher' : 'driver', status: 'approved' }),
-                    isDelivery ? Promise.resolve([]) : AppMembership.distinct('userId', { app: 'vehicle', role: 'dispatcher', status: 'approved' })
-                ]);
-                const audience = isDelivery
-                    ? [{ _id: { $in: membershipDriverIds } }]
-                    : [{ role: 'driver', isApproved: { $ne: false }, _id: { $nin: dispatcherIds } }, { _id: { $in: membershipDriverIds } }];
+                const audience = await dispatchAudience(requestType === 'delivery');
                 const allDrivers = await User.find({
                     isActive: { $ne: false }, isDeleted: { $ne: true }, $or: audience
                 });
@@ -280,6 +352,7 @@ router.get('/available', async (req, res) => {
                 // If coordinates passed in query, update driver's currentLocation and isOnline in DB asynchronously
                 User.findByIdAndUpdate(user._id, {
                     isOnline: true,
+                    locationUpdatedAt: new Date(),
                     currentLocation: {
                         type: 'Point',
                         coordinates: [driverLon, driverLat]

@@ -235,6 +235,7 @@ router.put('/availability', async (req, res) => {
                 return res.status(400).json({ message: 'Valid latitude and longitude are required.' });
             }
             driver.currentLocation = { type: 'Point', coordinates: [longitude, latitude] };
+            driver.locationUpdatedAt = now;
         }
         applyAvailability(driver, req.body.isOnline, now);
         await driver.save();
@@ -272,7 +273,7 @@ router.put('/location', async (req, res) => {
             return res.status(400).json({ message: 'Valid latitude and longitude are required.' });
         }
         const currentLocation = { type: 'Point', coordinates: [longitude, latitude] };
-        await User.findByIdAndUpdate(req.user._id, { currentLocation });
+        await User.findByIdAndUpdate(req.user._id, { currentLocation, locationUpdatedAt: new Date() });
         res.json({ message: 'Driver location updated.', currentLocation });
     } catch (error) {
         res.status(500).json({ message: 'Could not update driver location.', error: error.message });
