@@ -7,6 +7,9 @@ const User = require('../../../models/user');
 const Booking = require('../../../models/booking');
 const RideRequest = require('../../../models/rideRequest');
 const Car = require('../../../models/cars');
+const DriverProfile = require('../../../models/driverProfile');
+const VehiclePartnerProfile = require('../../../models/vehiclePartnerProfile');
+const { registeredVehicleOf } = require('../../../utils/applicationDocuments');
 const AppMembership = require('../../../models/appMembership');
 const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
@@ -16,6 +19,27 @@ const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../s
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { ratingSummary } = require('../../../utils/ratings');
 const { requestForDrivers } = require('../../../services/socketAccess');
+
+/**
+ * "Bajaj Boxer · Red (KDA 123 AB)": the vehicle a driver or rider registered at sign-up, written the way
+ * the apps read vehicle details (make and colour, then the plate in brackets). Customers use it to check
+ * the vehicle when it arrives. Empty when nothing was registered.
+ */
+async function registeredVehicleDetails(userId, requestType) {
+    const riderFirst = requestType === 'delivery';
+    const [driverProfile, riderProfile] = await Promise.all([
+        DriverProfile.findOne({ userId }).select('vehicle').lean(),
+        VehiclePartnerProfile.findOne({ userId, 'vehicle.plate': { $nin: ['', null] } }).sort({ updatedAt: -1 }).select('vehicle').lean()
+    ]);
+    const vehicle = (riderFirst ? [riderProfile, driverProfile] : [driverProfile, riderProfile])
+        .map(profile => registeredVehicleOf(profile || {}))
+        .find(Boolean);
+    if (!vehicle) return '';
+    const description = [vehicle.make, vehicle.colour].map(value => String(value || '').trim()).filter(Boolean).join(' · ');
+    const plate = String(vehicle.plate || '').trim().toUpperCase();
+    if (description && plate) return `${description} (${plate})`;
+    return description || (plate ? `Vehicle (${plate})` : '');
+}
 
 let ioInstance = null;
 
@@ -529,7 +553,9 @@ router.post('/:id/driver-offers', async (req, res) => {
         }
         // Look up vehicle assigned to the driver
         const car = await Car.findOne({ driverId });
-        const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (vehicleDetails || 'Premium Vehicle');
+        // An Airgo-assigned car first, then the vehicle they registered at sign-up.
+        const registered = car ? '' : await registeredVehicleDetails(authUser._id, rideRequest.requestType).catch(() => '');
+        const resolvedVehicleDetails = car ? `${car.name} (${car.vehicleNumber || ''})` : (registered || vehicleDetails || 'Premium Vehicle');
 
         // Remove any existing bid by this driver
         rideRequest.driverOffers = rideRequest.driverOffers.filter(o => o.driverId !== driverId);
