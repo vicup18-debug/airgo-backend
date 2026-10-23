@@ -671,6 +671,79 @@ router.get('/partner-session', authMiddleware, hotelPartnerMiddleware, async (re
 // ==========================================
 
 // 🟢 GET ALL PARTNERS & DRIVERS (For Superadmin Dashboard)
+// ==========================================
+// SUPERADMIN: HELP SOMEONE WHO COULD NOT VERIFY THEIR EMAIL IN TIME
+// ==========================================
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Accounts whose email is not verified yet, newest first; `q` searches email and name. */
+router.get('/admin/unverified', authMiddleware, superadminMiddleware, async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim().slice(0, 100);
+        const filter = {
+            isEmailVerified: { $ne: true },
+            isDeleted: { $ne: true },
+            role: { $nin: ['admin', 'superadmin'] }
+        };
+        if (q) filter.$or = [{ email: { $regex: escapeRegex(q), $options: 'i' } }, { name: { $regex: escapeRegex(q), $options: 'i' } }];
+        const users = await User.find(filter)
+            .select('name email role partnerType phoneNumber createdAt verificationTokenExpires')
+            .sort({ createdAt: -1 }).limit(25).lean();
+        const now = Date.now();
+        res.json(users.map(user => ({
+            id: String(user._id),
+            name: user.name || '',
+            email: user.email,
+            role: user.role,
+            partnerType: user.partnerType || '',
+            phoneNumber: user.phoneNumber || '',
+            createdAt: user.createdAt,
+            linkExpiresAt: user.verificationTokenExpires || null,
+            linkExpired: !user.verificationTokenExpires || new Date(user.verificationTokenExpires).getTime() <= now
+        })));
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load unverified accounts.', error: error.message });
+    }
+});
+
+/**
+ * Sends the person a new verification email (the old link stops working). It has a link that opens
+ * airgo.ng and a code they can type in the app, so it works whichever Airgo app they signed up with.
+ */
+router.post('/admin/users/:id/resend-verification', authMiddleware, superadminMiddleware, async (req, res) => {
+    try {
+        if (!/^[a-f0-9]{24}$/i.test(String(req.params.id))) return res.status(400).json({ message: 'Invalid account.' });
+        const user = await User.findById(req.params.id);
+        if (!user || user.isDeleted) return res.status(404).json({ message: 'Account not found.' });
+        if (user.isEmailVerified) return res.status(400).json({ message: 'This email address is already verified.' });
+
+        const verificationToken = createVerificationToken('rides'); // a short code that can also be typed
+        user.verificationToken = verificationToken;
+        user.verificationTokenExpires = Date.now() + 24 * 3600000;
+        await user.save();
+
+        const verifyUrl = `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email?token=${encodeURIComponent(verificationToken)}`;
+        const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
+        const sent = await sendMailWithPreview({
+            from: `"Airgo Security" <${emailUser}>`,
+            to: user.email,
+            subject: 'Verify your Airgo Account',
+            ...verificationEmailContent(verifyUrl, verificationToken, true),
+        }, false);
+        console.log(`[admin] ${req.user.email} resent the verification email to ${user.email} (${sent ? 'sent' : 'failed'})`);
+        if (!sent) {
+            return res.status(502).json({ message: `The email to ${user.email} could not be sent. Try again in a few minutes.` });
+        }
+        res.json({
+            message: `A new verification email was sent to ${user.email}. Its link and code work for 24 hours.`,
+            linkExpiresAt: user.verificationTokenExpires
+        });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not resend the verification email.', error: error.message });
+    }
+});
+
 router.get('/partners', authMiddleware, superadminMiddleware, async (req, res) => {
     try {
         const [legacyUsers, memberships] = await Promise.all([
