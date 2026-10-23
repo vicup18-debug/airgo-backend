@@ -168,6 +168,7 @@ function profileForRegistration(user, access, body) {
             licenseNumber: body.licenseNumber || '',
             licenseDocumentUrl: body.driversLicenseUrl || '',
             identityDocumentUrl: body.idDocumentUrl || '',
+            vehiclePhotoUrl: body.vehiclePhotoUrl || '',
             vehicle: body.vehicle || {}
         };
     }
@@ -180,6 +181,7 @@ function profileForRegistration(user, access, body) {
         vehicleRegistrationDocumentUrl: body.vehicleRegistrationDocumentUrl || '',
         roadworthinessDocumentUrl: body.roadworthinessDocumentUrl || '',
         insuranceDocumentUrl: body.insuranceDocumentUrl || '',
+        vehiclePhotoUrl: body.vehiclePhotoUrl || '',
         vehicle: body.vehicle || {},
         bankName: body.bankName || '',
         bankCode: body.bankCode || '',

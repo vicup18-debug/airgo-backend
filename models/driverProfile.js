@@ -7,6 +7,8 @@ const driverProfileSchema = new mongoose.Schema({
     licenseNumber: { type: String, default: '' },
     licenseDocumentUrl: { type: String, default: '' },
     identityDocumentUrl: { type: String, default: '' },
+    // A photo of the car or bike, for Airgo's checks only (customers see the driver's own photo).
+    vehiclePhotoUrl: { type: String, default: '' },
     vehicle: {
         make: { type: String, default: '' },
         colour: { type: String, default: '' },

@@ -5,6 +5,7 @@ function applicationDocuments(user, profile = {}) {
         ['Valid ID', profile.identityDocumentUrl || user.idDocumentUrl],
         ["Driver's licence", profile.licenseDocumentUrl || user.driversLicenseUrl],
         ['CAC certificate', profile.cacCertificateUrl || user.cacCertificateUrl],
+        ['Vehicle photo', profile.vehiclePhotoUrl],
         ['Vehicle registration', profile.vehicleRegistrationDocumentUrl],
         ['Roadworthiness certificate', profile.roadworthinessDocumentUrl],
         ['Vehicle insurance', profile.insuranceDocumentUrl]

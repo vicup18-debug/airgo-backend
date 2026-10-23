@@ -179,7 +179,7 @@ router.post('/register', async (req, res) => {
             idNumber, idDocumentUrl, idDocumentDataUrl,
             cacNumber, cacCertificateUrl, driversLicenseUrl, driversLicenseDataUrl,
             vehicleRegistrationDataUrl, roadworthinessDataUrl, insuranceDataUrl,
-            profileImageDataUrl,
+            profileImageDataUrl, vehiclePhotoDataUrl,
             bankName, accountNumber, accountName, bankCode, partnerId, city, app
         } = req.body;
 
@@ -246,6 +246,9 @@ router.post('/register', async (req, res) => {
             ? await saveRegistrationDocument(roadworthinessDataUrl, 'vehicle-roadworthiness') : '';
         const insuranceDocumentUrl = insuranceDataUrl
             ? await saveRegistrationDocument(insuranceDataUrl, 'vehicle-insurance') : '';
+        // Drivers' and riders' car or bike photo: Airgo checks it; customers only see the driver's photo.
+        const vehiclePhotoUrl = vehiclePhotoDataUrl
+            ? await saveRegistrationDocument(String(vehiclePhotoDataUrl).replace(/\s+/g, ''), 'vehicle-photo') : '';
         // Drivers and dispatch riders add a face photo at sign-up; customers see it on bids and trips.
         const persistedProfileImageUrl = profileImageDataUrl ? await saveProfilePhoto(profileImageDataUrl, 'profile-signup') : '';
 
@@ -292,7 +295,8 @@ router.post('/register', async (req, res) => {
                 driversLicenseUrl: persistedDriversLicenseUrl,
                 vehicleRegistrationDocumentUrl,
                 roadworthinessDocumentUrl,
-                insuranceDocumentUrl
+                insuranceDocumentUrl,
+                vehiclePhotoUrl
             })
         }) : null;
 
@@ -456,6 +460,7 @@ router.post('/login', async (req, res) => {
             isApproved: membership ? membership.status === 'approved' : user.isApproved,
             partnerType: effective.partnerType,
             businessName: user.businessName,
+            profileImageUrl: user.profileImageUrl || '',
             app: requestedApp,
             membershipRole: membership?.role,
             membership: membership ? membershipSummary(membership) : null,
@@ -536,6 +541,7 @@ router.post('/partner-login', async (req, res) => {
                 role: effective.role,
                 partnerType: effective.partnerType,
                 businessName: propertyProfile?.businessName || user.businessName,
+                profileImageUrl: user.profileImageUrl || '',
                 isApproved: membership.status === 'approved',
                 membershipRole: membership.role
             },
@@ -652,6 +658,7 @@ router.get('/partner-session', authMiddleware, hotelPartnerMiddleware, async (re
             role: effective.role,
             partnerType: effective.partnerType,
             businessName: propertyProfile?.businessName || user.businessName,
+            profileImageUrl: user.profileImageUrl || '',
             isApproved: membership ? membership.status === 'approved' : user.isApproved === true,
             membershipRole: membership?.role
         },
@@ -991,6 +998,7 @@ router.post('/google', async (req, res) => {
             phoneNumber: user.phoneNumber,
             role: user.role,
             isApproved: user.isApproved,
+            profileImageUrl: user.profileImageUrl || '',
             isLinked
         });
     } catch (error) {

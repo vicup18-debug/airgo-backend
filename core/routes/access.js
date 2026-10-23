@@ -104,6 +104,9 @@ router.post('/enroll', authMiddleware, async (req, res) => {
             if (req.body.insuranceDataUrl) {
                 enrollmentBody.insuranceDocumentUrl = await saveRegistrationDocument(req.body.insuranceDataUrl, 'vehicle-insurance');
             }
+            // Only a photo uploaded here is kept (never an address sent in the request).
+            enrollmentBody.vehiclePhotoUrl = req.body.vehiclePhotoDataUrl
+                ? await saveRegistrationDocument(String(req.body.vehiclePhotoDataUrl).replace(/\s+/g, ''), 'vehicle-photo') : '';
         }
         const membership = await createMembership(identity, { app, role }, {
             status: 'pending',

@@ -1,4 +1,5 @@
 const { storeFile, uniqueName } = require('../../../utils/fileStorage');
+const { saveProfilePhoto } = require('../../../utils/registrationDocuments');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -362,6 +363,14 @@ router.get('/profile', async (req, res) => {
 router.put('/profile', async (req, res) => {
     const user = await User.findById(req.user._id);
     ['name', 'phoneNumber'].forEach(field => { if (req.body[field] !== undefined) user[field] = req.body[field]; });
+    // Profile photo (base64 data URL from the Stay app). A bad photo is reported, not silently dropped.
+    if (typeof req.body.profileImage === 'string' && req.body.profileImage.startsWith('data:image/')) {
+        try {
+            user.profileImageUrl = await saveProfilePhoto(req.body.profileImage, `profile-${user._id}`);
+        } catch (photoError) {
+            return res.status(400).json({ message: photoError.message });
+        }
+    }
     await user.save();
     const profileUpdates = {};
     ['businessName', 'businessAddress', 'city'].forEach(field => { if (req.body[field] !== undefined) profileUpdates[field] = req.body[field]; });

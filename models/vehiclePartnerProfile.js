@@ -11,6 +11,8 @@ const vehiclePartnerProfileSchema = new mongoose.Schema({
     vehicleRegistrationDocumentUrl: { type: String, default: '' },
     roadworthinessDocumentUrl: { type: String, default: '' },
     insuranceDocumentUrl: { type: String, default: '' },
+    // Dispatch riders' bike photo, for Airgo's checks only (customers see the rider's own photo).
+    vehiclePhotoUrl: { type: String, default: '' },
     vehicle: {
         make: { type: String, default: '' },
         colour: { type: String, default: '' },
