@@ -21,6 +21,7 @@ const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { requestForDrivers } = require('../../../services/socketAccess');
 const { PIN_PROTECTED_STATUSES, sendPinError, verifyDisbursementPin } = require('../../../utils/disbursementPin');
 const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
+const { ratingSummary } = require('../../../utils/ratings');
 
 let ioInstance = null;
 
@@ -2589,13 +2590,22 @@ router.post('/:id/ratings', async (req, res) => {
             { $set: { raterRole, subjectRole, score, review: String(req.body.review || '').trim().slice(0, 500) } },
             { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
         );
-        const [summary] = await Rating.aggregate([
-            { $match: { subjectId: rating.subjectId } },
-            { $group: { _id: null, average: { $avg: '$score' }, count: { $sum: 1 } } }
-        ]);
-        res.status(201).json({ rating, summary: { average: Number(summary.average.toFixed(1)), count: summary.count } });
+        res.status(201).json({ rating, summary: await ratingSummary(rating.subjectId) });
     } catch (error) {
         res.status(500).json({ message: 'Could not save the rating.', error: error.message });
+    }
+});
+
+// The rating the signed-in participant gave on this trip (if any), so the apps can show it again.
+router.get('/:id/ratings/mine', async (req, res) => {
+    try {
+        const authUser = await getAuthUser(req);
+        if (!authUser) return res.status(401).json({ message: 'Unauthorized. Token missing or invalid.' });
+        if (!/^[a-f0-9]{24}$/i.test(String(req.params.id))) return res.status(400).json({ message: 'Invalid booking.' });
+        const rating = await Rating.findOne({ bookingId: req.params.id, raterId: authUser._id }).select('score review subjectRole').lean();
+        res.json({ rating: rating ? { score: rating.score, review: rating.review || '', subjectRole: rating.subjectRole } : null });
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load your rating.', error: error.message });
     }
 });
 

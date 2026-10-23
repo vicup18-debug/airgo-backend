@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
+const { ratingSummary } = require('../../../utils/ratings');
 const { sendPushNotification } = require('../../../utils/firebase');
 const { REQUEST_RADIUS_OPTIONS_KM, parseRequestRadius, requestRadiusKm } = require('../../../utils/requestRadius');
 const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
@@ -50,13 +51,6 @@ function driverJson(driver) {
     return value;
 }
 
-async function ratingSummary(driverId) {
-    const [summary] = await Rating.aggregate([
-        { $match: { subjectId: driverId } },
-        { $group: { _id: null, average: { $avg: '$score' }, count: { $sum: 1 } } }
-    ]);
-    return { average: summary ? Number(summary.average.toFixed(1)) : null, count: summary?.count || 0 };
-}
 
 async function earningsFor(driverId, start = null) {
     const query = { driverId };

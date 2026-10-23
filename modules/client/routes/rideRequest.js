@@ -14,6 +14,7 @@ const { requestRadiusKm } = require('../../../utils/requestRadius');
 const { CUSTOMER_REPLY_WINDOW_MS, expiredCustomerReplyQuery, isCarHireNegotiation } = require('../../../utils/negotiation');
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
+const { ratingSummary } = require('../../../utils/ratings');
 const { requestForDrivers } = require('../../../services/socketAccess');
 
 let ioInstance = null;
@@ -532,6 +533,7 @@ router.post('/:id/driver-offers', async (req, res) => {
 
         // Remove any existing bid by this driver
         rideRequest.driverOffers = rideRequest.driverOffers.filter(o => o.driverId !== driverId);
+        const rating = await ratingSummary(authUser._id).catch(() => ({ average: null, count: 0 }));
         
         rideRequest.driverOffers.push({
             driverId,
@@ -539,6 +541,8 @@ router.post('/:id/driver-offers', async (req, res) => {
             driverEmail: authUser.email,
             driverPhone: authUser.phoneNumber || authUser.phone || '',
             driverPhoto: authUser.profileImageUrl || '',
+            driverRating: rating.average,
+            driverRatingCount: rating.count,
             fare: sanitizedFare,
             vehicleDetails: resolvedVehicleDetails,
             vehicleImage: car ? (car.image || '') : '',

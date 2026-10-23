@@ -29,6 +29,10 @@ const rideRequestSchema = new mongoose.Schema({
         driverName: { type: String, required: true },
         driverEmail: { type: String },
         driverPhone: { type: String },
+        // The driver's face photo and star rating when they bid, so the customer knows who is coming.
+        driverPhoto: { type: String, default: '' },
+        driverRating: { type: Number, default: null },
+        driverRatingCount: { type: Number, default: 0 },
         fare: { type: Number, required: true },
         vehicleDetails: { type: String },
         vehicleImage: { type: String },
