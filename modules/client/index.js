@@ -9,6 +9,7 @@ function registerClientRoutes(app) {
     app.use('/api/calls', require('./routes/calls'));
     app.use('/api/coupons', require('./routes/coupons'));
     app.use('/api/ride-requests', rideRequestRouter);
+    app.use('/api/shared-trips', require('./routes/sharedTrips'));
     app.use('/api/stays', require('./routes/stays'));
     app.use('/api/destinations', require('./routes/destinations'));
     app.use('/api/locations', require('./routes/locations'));

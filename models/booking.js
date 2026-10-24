@@ -16,6 +16,10 @@ const bookingSchema = new mongoose.Schema({
     driverPhone: { type: String },
     driverArrivedAt: { type: Date },
     tripStartedAt: { type: Date },
+    // "Share my live trip": the secret part of the airgo.ng/t/<token> link the customer sends to
+    // people they trust. Anyone with it can follow the ride until it ends.
+    shareToken: { type: String, index: { unique: true, sparse: true } },
+    shareCreatedAt: { type: Date },
 
     // 🟢 DATES & GUESTS
     checkIn: { type: String, required: true },

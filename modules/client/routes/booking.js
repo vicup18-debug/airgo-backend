@@ -1719,7 +1719,7 @@ router.post('/', async (req, res) => {
             clientName, clientEmail, clientPhone, deliveryAddress,
             pickupAddress: pickupAddress || deliveryAddress,
             destinationAddress,
-            stops: Array.isArray(stops) ? stops.filter(Boolean).slice(0, 5) : [],
+            stops: Array.isArray(stops) ? stops.map(stop => String(stop ?? '').trim()).filter(Boolean).slice(0, 5) : [],
             durationUnit: durationUnit === 'hour' ? 'hour' : 'day',
             durationValue: Math.max(1, Number(durationValue) || activeDays),
             vehicleNumber,
@@ -1781,13 +1781,18 @@ router.post('/', async (req, res) => {
                                 { bookingId: savedBooking._id.toString(), type: 'new_hire_request', click_action: '/car-hire' }
                             );
                             const partner = await User.findById(savedBooking.partnerId);
+                            // Stops the customer added between pickup and destination: the owner prices them in.
+                            const hireStops = (savedBooking.stops || []).map(stop => String(stop || '').trim()).filter(Boolean);
+                            const escapeHtml = (value) => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+                            const stopsText = hireStops.map((stop, i) => `Stop ${i + 1}: ${stop}\n`).join('');
+                            const stopsHtml = hireStops.map((stop, i) => `<li>Stop ${i + 1}: <strong>${escapeHtml(stop)}</strong></li>`).join('');
                             if (partner && partner.email && !partner.email.includes('@airgo.ng')) {
                                 const mailOptions = {
                                     from: '"Airgo Car Hire" <no-reply@airgo.ng>',
                                     to: partner.email,
                                     subject: `🚗 [Airgo] New Car Hire Request: ${savedBooking.itemName}`,
-                                    text: `Hello ${partner.businessName || partner.name},\n\nA new car hire request has been received for ${savedBooking.itemName}.\nPickup: ${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}\nDestination: ${savedBooking.destinationAddress || 'N/A'}\nDates: ${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}\n\nPlease open your Airgo Drive app to respond with your price.\n\nBest regards,\nAirgo Team`,
-                                    html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new car hire request has been received for <strong>${savedBooking.itemName}</strong>.</p><ul><li>Pickup: <strong>${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}</strong></li><li>Destination: <strong>${savedBooking.destinationAddress || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}</strong></li></ul><p>Please open your Airgo Drive app to review and set your price.</p><p>Best regards,<br>Airgo Team</p>`
+                                    text: `Hello ${partner.businessName || partner.name},\n\nA new car hire request has been received for ${savedBooking.itemName}.\nPickup: ${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}\n${stopsText}Destination: ${savedBooking.destinationAddress || 'N/A'}\nDates: ${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}\n\nPlease open your Airgo Drive app to respond with your price.\n\nBest regards,\nAirgo Team`,
+                                    html: `<h3>Hello ${partner.businessName || partner.name},</h3><p>A new car hire request has been received for <strong>${savedBooking.itemName}</strong>.</p><ul><li>Pickup: <strong>${savedBooking.pickupAddress || savedBooking.deliveryAddress || 'N/A'}</strong></li>${stopsHtml}<li>Destination: <strong>${savedBooking.destinationAddress || 'N/A'}</strong></li><li>Dates: <strong>${formatDisplayDate(savedBooking.checkIn, 'car')} – ${formatDisplayDate(savedBooking.checkOut, 'car')}</strong></li></ul><p>Please open your Airgo Drive app to review and set your price.</p><p>Best regards,<br>Airgo Team</p>`
                                 };
                                 if (process.env.RESEND_API_KEY) {
                                     const axios = require('axios');
