@@ -125,8 +125,13 @@ async function sendMailWithPreview(mailOptions, failRequestOnError = false) {
     }
 }
 
+// Apps where people can type the code from the email (Airgo customer app, Stay and Drive). The email
+// for these has both the code and a link.
+const CODE_APPS = ['rides', 'hotel-partner', 'vehicle'];
+const usesEmailCode = (app) => CODE_APPS.includes(app);
+
 function createVerificationToken(app) {
-    return app === 'rides' || app === 'hotel-partner'
+    return usesEmailCode(app)
         ? crypto.randomBytes(4).toString('hex').toUpperCase()
         : crypto.randomBytes(32).toString('hex');
 }
@@ -305,7 +310,7 @@ router.post('/register', async (req, res) => {
             ? (process.env.AIRGO_RIDES_VERIFY_URL || 'airgo-rides://verify-email')
             : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email`;
         const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
-        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, app === 'rides');
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, usesEmailCode(app));
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
@@ -344,7 +349,7 @@ router.post('/resend-verification', async (req, res) => {
             ? (process.env.AIRGO_RIDES_VERIFY_URL || 'airgo-rides://verify-email')
             : `${process.env.NEXT_PUBLIC_APP_URL || 'https://airgo.ng'}/verify-email`;
         const verifyUrl = `${verifyBaseUrl}?token=${encodeURIComponent(verificationToken)}`;
-        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, app === 'rides');
+        const verificationMessage = verificationEmailContent(verifyUrl, verificationToken, usesEmailCode(app));
         const emailUser = process.env.EMAIL_USER || 'vicup18@gmail.com';
         await sendMailWithPreview({
             from: `"Airgo Security" <${emailUser}>`,
@@ -409,7 +414,7 @@ router.post('/login', async (req, res) => {
         }
 
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && !user.isEmailVerified && user.role !== 'admin') {
-            return res.status(403).json({ message: "Please verify your email address before logging in." });
+            return res.status(403).json({ code: 'EMAIL_NOT_VERIFIED', email: user.email, message: "Please verify your email address before logging in." });
         }
 
         // Partner and driver accounts belong in the partner apps, not the customer app.
@@ -501,7 +506,7 @@ router.post('/partner-login', async (req, res) => {
         }
 
         if (process.env.BYPASS_EMAIL_VERIFICATION !== 'true' && user.isEmailVerified !== true) {
-            return res.status(403).json({ message: 'Please verify your email address before logging in.' });
+            return res.status(403).json({ code: 'EMAIL_NOT_VERIFIED', email: user.email, message: 'Please verify your email address before logging in.' });
         }
 
         const memberships = await membershipsForUser(user, 'property');
@@ -904,7 +909,11 @@ router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (
 
 router.post('/verify-email', async (req, res) => {
     try {
-        const { token } = req.body;
+        // Typed codes ("a1b2 c3d4") are matched however they were typed; links carry the exact token.
+        const raw = String(req.body.token || '').trim();
+        const compact = raw.replace(/[\s-]/g, '');
+        const token = /^[0-9a-f]{8}$/i.test(compact) ? compact.toUpperCase() : raw;
+        if (!token) return res.status(400).json({ message: "Invalid or expired token." });
         const user = await User.findOne({ 
             verificationToken: token,
             verificationTokenExpires: { $gt: Date.now() }
