@@ -63,8 +63,10 @@ app.use(cors(corsOptions));
 // Need raw body for Paystack Webhook Signature Verification
 app.use(express.json({
     limit: '64mb',
+    // Only the Paystack webhook needs the raw bytes (to check its signature). Keeping a second copy of
+    // every request held big sign-up uploads (several photos) in memory twice on a 512 MB server.
     verify: (req, res, buf) => {
-        req.rawBody = buf;
+        if (req.originalUrl && req.originalUrl.startsWith('/api/payments/webhook')) req.rawBody = buf;
     }
 }));
 

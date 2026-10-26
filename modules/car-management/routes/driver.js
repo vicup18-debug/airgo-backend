@@ -3,6 +3,7 @@ const router = express.Router();
 const User = require('../../../models/user');
 const Car = require('../../../models/cars');
 const DriverProfile = require('../../../models/driverProfile');
+const VehiclePartnerProfile = require('../../../models/vehiclePartnerProfile');
 const Booking = require('../../../models/booking');
 const RideRequest = require('../../../models/rideRequest');
 const TripPayment = require('../../../models/tripPayment');
@@ -75,58 +76,72 @@ async function earningsFor(driverId, start = null) {
     return summary;
 }
 
+/**
+ * A driver's application details live in DriverProfile; a dispatch rider's in VehiclePartnerProfile.
+ * Returns whichever this person has (the driver one first).
+ */
+async function applicationProfileOf(userId) {
+    const fields = 'vehicle licenseNumber licenseDocumentUrl identityDocumentUrl vehiclePhotoUrl';
+    return (await DriverProfile.findOne({ userId }).select(fields).lean())
+        || (await VehiclePartnerProfile.findOne({ userId }).select(fields).lean());
+}
+
+const documentsJson = (profile, user) => ({
+    licenseNumber: profile?.licenseNumber || '',
+    licenseUrl: profile?.licenseDocumentUrl || user.driversLicenseUrl || '',
+    identityUrl: profile?.identityDocumentUrl || user.idDocumentUrl || '',
+    vehiclePhotoUrl: profile?.vehiclePhotoUrl || ''
+});
+
 router.get('/me', async (req, res) => {
     try {
         const [vehicle, profile, rating, hire] = await Promise.all([
             Car.findOne({ driverId: String(req.user._id) }).lean(),
-            DriverProfile.findOne({ userId: req.user._id }).select('vehicle licenseNumber licenseDocumentUrl identityDocumentUrl').lean(),
+            applicationProfileOf(req.user._id),
             ratingSummary(req.user._id),
             hireAssignment(req.user._id)
         ]);
         res.json({
             driver: driverJson(req.user), vehicle, registeredVehicle: registeredVehicle(profile), rating,
             hireDriver: Boolean(hire), owner: hire?.owner || null,
-            documents: {
-                licenseNumber: profile?.licenseNumber || '',
-                licenseUrl: profile?.licenseDocumentUrl || req.user.driversLicenseUrl || '',
-                identityUrl: profile?.identityDocumentUrl || req.user.idDocumentUrl || ''
-            }
+            documents: documentsJson(profile, req.user)
         });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the driver profile.', error: error.message });
     }
 });
 
-// Replace the driver's licence or ID document (and licence number) after sign-up.
+// Replace the licence, ID document, licence number or the car/bike photo after sign-up.
 router.put('/documents', async (req, res) => {
     try {
-        const { licenseDataUrl, identityDataUrl, licenseNumber } = req.body || {};
-        if (!licenseDataUrl && !identityDataUrl && licenseNumber === undefined) {
+        const { licenseDataUrl, identityDataUrl, licenseNumber, vehiclePhotoDataUrl } = req.body || {};
+        if (!licenseDataUrl && !identityDataUrl && !vehiclePhotoDataUrl && licenseNumber === undefined) {
             return res.status(400).json({ message: 'Send a document or a licence number to update.' });
         }
-        const [licenseUrl, identityUrl] = await Promise.all([
+        const [licenseUrl, identityUrl, vehiclePhotoUrl] = await Promise.all([
             licenseDataUrl ? saveRegistrationDocument(licenseDataUrl, 'driver-license') : null,
-            identityDataUrl ? saveRegistrationDocument(identityDataUrl, 'driver-id') : null
+            identityDataUrl ? saveRegistrationDocument(identityDataUrl, 'driver-id') : null,
+            vehiclePhotoDataUrl ? saveRegistrationDocument(String(vehiclePhotoDataUrl).replace(/\s+/g, ''), 'vehicle-photo') : null
         ]);
         const profileUpdate = {};
         if (licenseUrl) profileUpdate.licenseDocumentUrl = licenseUrl;
         if (identityUrl) profileUpdate.identityDocumentUrl = identityUrl;
+        if (vehiclePhotoUrl) profileUpdate.vehiclePhotoUrl = vehiclePhotoUrl;
         if (typeof licenseNumber === 'string') profileUpdate.licenseNumber = licenseNumber.trim().slice(0, 40);
         const userUpdate = {};
         if (licenseUrl) userUpdate.driversLicenseUrl = licenseUrl;
         if (identityUrl) userUpdate.idDocumentUrl = identityUrl;
+        // Drivers keep these in DriverProfile, dispatch riders in VehiclePartnerProfile: update whichever
+        // exists (fields a profile doesn't have, like a rider's licence number, are ignored).
         await Promise.all([
             Object.keys(profileUpdate).length ? DriverProfile.updateOne({ userId: req.user._id }, { $set: profileUpdate }) : null,
+            Object.keys(profileUpdate).length ? VehiclePartnerProfile.updateOne({ userId: req.user._id }, { $set: profileUpdate }) : null,
             Object.keys(userUpdate).length ? User.updateOne({ _id: req.user._id }, { $set: userUpdate }) : null
         ]);
-        const profile = await DriverProfile.findOne({ userId: req.user._id }).select('licenseNumber licenseDocumentUrl identityDocumentUrl').lean();
+        const user = await User.findById(req.user._id).select('driversLicenseUrl idDocumentUrl').lean();
         res.json({
             message: 'Documents updated.',
-            documents: {
-                licenseNumber: profile?.licenseNumber || '',
-                licenseUrl: profile?.licenseDocumentUrl || licenseUrl || req.user.driversLicenseUrl || '',
-                identityUrl: profile?.identityDocumentUrl || identityUrl || req.user.idDocumentUrl || ''
-            }
+            documents: documentsJson(await applicationProfileOf(req.user._id), user || req.user)
         });
     } catch (error) {
         res.status(400).json({ message: error.message || 'Could not update your documents.' });
