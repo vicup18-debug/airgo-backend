@@ -90,7 +90,7 @@ const documentsJson = (profile, user) => ({
     licenseNumber: profile?.licenseNumber || '',
     licenseUrl: profile?.licenseDocumentUrl || user.driversLicenseUrl || '',
     identityUrl: profile?.identityDocumentUrl || user.idDocumentUrl || '',
-    vehiclePhotoUrl: profile?.vehiclePhotoUrl || ''
+    vehiclePhotoUrl: profile?.vehiclePhotoUrl || user.vehiclePhotoUrl || ''
 });
 
 router.get('/me', async (req, res) => {
@@ -131,6 +131,7 @@ router.put('/documents', async (req, res) => {
         const userUpdate = {};
         if (licenseUrl) userUpdate.driversLicenseUrl = licenseUrl;
         if (identityUrl) userUpdate.idDocumentUrl = identityUrl;
+        if (vehiclePhotoUrl) userUpdate.vehiclePhotoUrl = vehiclePhotoUrl;
         // Drivers keep these in DriverProfile, dispatch riders in VehiclePartnerProfile: update whichever
         // exists (fields a profile doesn't have, like a rider's licence number, are ignored).
         await Promise.all([
@@ -138,7 +139,7 @@ router.put('/documents', async (req, res) => {
             Object.keys(profileUpdate).length ? VehiclePartnerProfile.updateOne({ userId: req.user._id }, { $set: profileUpdate }) : null,
             Object.keys(userUpdate).length ? User.updateOne({ _id: req.user._id }, { $set: userUpdate }) : null
         ]);
-        const user = await User.findById(req.user._id).select('driversLicenseUrl idDocumentUrl').lean();
+        const user = await User.findById(req.user._id).select('driversLicenseUrl idDocumentUrl vehiclePhotoUrl').lean();
         res.json({
             message: 'Documents updated.',
             documents: documentsJson(await applicationProfileOf(req.user._id), user || req.user)
