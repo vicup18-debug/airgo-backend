@@ -167,6 +167,31 @@ document.getElementById('back').href=url;setTimeout(function(){window.location.r
 });
 
 // ==========================================
+// 💳 PAYSTACK RETURN PAGE (customer app: hotel and car-hire payments)
+// ==========================================
+// Paystack sends the customer here when they finish paying in the browser. This page opens the Airgo
+// app on the screen they paid from, which confirms the payment and shows the booking.
+const CUSTOMER_RETURN_SCREENS = { payment: 'Hotel booking', 'car-hire-payment': 'Car hire' };
+app.get('/api/payments/return/:screen', (req, res) => {
+    const screen = Object.prototype.hasOwnProperty.call(CUSTOMER_RETURN_SCREENS, req.params.screen) ? req.params.screen : 'payment';
+    const reference = String(req.query.reference || req.query.trxref || '');
+    const query = /^[A-Za-z0-9_.=-]{1,120}$/.test(reference) ? `?reference=${encodeURIComponent(reference)}` : '';
+    const appUrl = `airgo://${screen}${query}`;
+    const intentUrl = `intent://${screen}${query}#Intent;scheme=airgo;package=ng.airgo.app;end`;
+    res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Returning to Airgo</title>
+<style>body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f5f7fb;color:#0f172a;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+main{max-width:420px;text-align:center}h1{font-size:22px;margin:0 0 8px}p{color:#475569;line-height:1.5;margin:0 0 24px}
+a{display:block;background:#020181;color:#fff;text-decoration:none;padding:14px 18px;border-radius:12px;font-weight:600}</style></head>
+<body><main><h1>Taking you back to Airgo</h1><p>We are confirming your payment. Your ${escapeHtml(CUSTOMER_RETURN_SCREENS[screen].toLowerCase())} updates in the app as soon as Paystack confirms it.</p>
+<a id="back" href="${escapeHtml(appUrl)}">Return to the Airgo app</a></main>
+<script>(function(){var android=/android/i.test(navigator.userAgent);var url=android?${JSON.stringify(intentUrl)}:${JSON.stringify(appUrl)};
+document.getElementById('back').href=url;setTimeout(function(){window.location.replace(url);},500);})();</script>
+</body></html>`);
+});
+
+// ==========================================
 // 💳 PAYSTACK WEBHOOK
 // ==========================================
 const crypto = require('crypto');

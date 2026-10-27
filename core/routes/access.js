@@ -72,6 +72,14 @@ router.post('/enroll', authMiddleware, async (req, res) => {
             return res.status(400).json({ code: 'INVALID_APP_ROLE', message: 'Invalid app and role combination.' });
         }
 
+        // Taxi drivers and dispatch riders must send a photo of their car or bike (Airgo checks it).
+        if (app === 'vehicle' && ['driver', 'dispatcher'].includes(role) && !req.body.vehiclePhotoDataUrl) {
+            return res.status(400).json({
+                code: 'VEHICLE_PHOTO_REQUIRED',
+                message: 'Add a photo of your bike or car with the number plate showing. If you can\'t see where to add it, update Airgo Drive from the Play Store, or sign up at airgo.ng/join.'
+            });
+        }
+
         const identity = req.identity || req.user;
         const current = await membershipsForUser(identity, app);
         const existing = current.find(item => item.role === role);

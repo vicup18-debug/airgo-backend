@@ -175,6 +175,8 @@ function passwordResetEmailContent(resetUrl, resetToken, includeCode) {
 }
 
 // 🟢 REGISTER A NEW USER (Client or Partner)
+const VEHICLE_PHOTO_REQUIRED_MESSAGE = 'Add a photo of your bike or car with the number plate showing. If you can\'t see where to add it, update Airgo Drive from the Play Store, or sign up at airgo.ng/join.';
+
 router.post('/register', async (req, res) => {
     try {
         // 🟢 FIXED: Added idNumber, cacCertificateUrl, and driversLicenseUrl to the incoming request
@@ -210,6 +212,12 @@ router.post('/register', async (req, res) => {
         const phoneRegex = /^\+?[0-9]{10,15}$/;
         if (!phoneRegex.test(String(phone).trim())) {
             return res.status(400).json({ message: "Invalid phone number format. It must contain 10-15 digits." });
+        }
+
+        // Taxi drivers and dispatch riders must send a photo of their car or bike (Airgo checks it).
+        // Older Airgo Drive versions didn't ask for one, so say how to get the version that does.
+        if (role === 'driver' && normalizeApp(app) === 'vehicle' && !vehiclePhotoDataUrl) {
+            return res.status(400).json({ code: 'VEHICLE_PHOTO_REQUIRED', message: VEHICLE_PHOTO_REQUIRED_MESSAGE });
         }
 
         // 🟢 STRICT CHECK ONLY FOR PARTNERS
