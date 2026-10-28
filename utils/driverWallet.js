@@ -356,6 +356,55 @@ async function adjustBalance(driverId, amount, reason, adminEmail) {
     return { entry, balance: walletBalance(driver), isOnline: driver.isOnline };
 }
 
+const bonusBalance = (driver) => Math.max(0, Number(driver?.driverBonusBalance) || 0);
+
+/**
+ * Adds an Airgo bonus (e.g. the welcome-offer share of a fare) to the driver's bonus wallet, once per reference.
+ * Returns the ledger entry, or null when this reference was already paid.
+ */
+async function creditBonus(driverId, amount, { reference, description, createdBy = '' }) {
+    const User = require('../models/user');
+    const value = Math.round(Number(amount));
+    if (!Number.isFinite(value) || value <= 0) return null;
+    const entry = await recordOnce({ driverId, wallet: 'bonus', type: 'bonus', amount: value, reference, description, createdBy });
+    if (!entry) return null;
+    const driver = await User.findByIdAndUpdate(driverId, { $inc: { driverBonusBalance: value } }, { new: true });
+    entry.balanceAfter = bonusBalance(driver);
+    await entry.save();
+    return entry;
+}
+
+/**
+ * Moves money from the bonus wallet to the main wallet (all of it when no amount is given).
+ * Puts the driver back online when the move lifts the main wallet above the minimum.
+ */
+async function moveBonusToMain(driverId, amount) {
+    const crypto = require('crypto');
+    const User = require('../models/user');
+    const current = await User.findById(driverId).select('driverBonusBalance').lean();
+    const available = bonusBalance(current);
+    const value = amount === undefined || amount === null || amount === '' ? available : Math.round(Number(amount));
+    if (!available) throw Object.assign(new Error('Your bonus wallet is empty.'), { status: 400 });
+    if (!Number.isInteger(value) || value <= 0) throw Object.assign(new Error('Enter an amount to move.'), { status: 400 });
+    if (value > available) throw Object.assign(new Error(`You can move up to ₦${available.toLocaleString('en-NG')}.`), { status: 400 });
+    // One update on the driver, so the money can't be moved twice or lost half way.
+    const driver = await User.findOneAndUpdate(
+        { _id: driverId, driverBonusBalance: { $gte: value } },
+        { $inc: { driverBonusBalance: -value, driverWalletBalance: value } },
+        { new: true });
+    if (!driver) throw Object.assign(new Error('Your bonus balance changed. Pull down to refresh and try again.'), { status: 409 });
+    const id = crypto.randomBytes(5).toString('hex');
+    await recordOnce({ driverId, wallet: 'bonus', type: 'transfer', amount: value, reference: `MOVE-${id}-OUT`,
+        description: 'Moved to main wallet', balanceAfter: bonusBalance(driver) });
+    await recordOnce({ driverId, wallet: 'main', type: 'transfer', amount: value, reference: `MOVE-${id}-IN`,
+        description: 'Moved from bonus wallet', balanceAfter: walletBalance(driver) });
+    if (!driver.isOnline && canGoOnline(driver)) {
+        applyAvailability(driver, true);
+        await driver.save();
+    }
+    return { moved: value, balance: walletBalance(driver), bonusBalance: bonusBalance(driver), isOnline: driver.isOnline };
+}
+
 /** Called after every booking save: charges on acceptance, refunds on cancellation. */
 async function syncRideCommission(booking) {
     if (!isWalletRide(booking)) return null;
@@ -366,7 +415,7 @@ async function syncRideCommission(booking) {
 
 module.exports = {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps,
+    walletBalance, bonusBalance, creditBonus, moveBonusToMain, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps,
     fareOf, commissionFor, isWalletRide, walletBlockReason, adjustBalance, chargeRideCommission, refundRideCommission, syncRideCommission,
     refundWithheldReason, trackRideLocation
 };

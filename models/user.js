@@ -104,6 +104,8 @@ const userSchema = new mongoose.Schema({
     onlineSince: { type: Date },
     // Prepaid driver wallet (naira). Drivers need at least the minimum to go online.
     driverWalletBalance: { type: Number, default: 0 },
+    // Bonus money from Airgo (e.g. welcome-offer shares). Kept apart; the driver moves it to the main wallet.
+    driverBonusBalance: { type: Number, default: 0 },
     onlineMinutesToday: { type: Number, default: 0 },
     onlineMinutesDate: { type: String, default: '' },
     fcmToken: {

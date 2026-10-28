@@ -31,14 +31,14 @@ async function driversMatching(q) {
 router.get('/transactions', async (req, res) => {
     try {
         const query = {};
-        if (['topup', 'debit', 'refund', 'adjustment'].includes(req.query.type)) query.type = req.query.type;
+        if (['topup', 'debit', 'refund', 'adjustment', 'bonus', 'transfer'].includes(req.query.type)) query.type = req.query.type;
         if (['pending', 'success', 'failed'].includes(req.query.status)) query.status = req.query.status;
         if (req.query.reference) query.reference = String(req.query.reference).trim();
         const driverIds = await driversMatching(req.query.q);
         if (driverIds) query.driverId = { $in: driverIds };
         const limit = Math.min(Number(req.query.limit) || 100, 500);
         const transactions = await DriverWalletTransaction.find(query).sort({ createdAt: -1 }).limit(limit)
-            .populate('driverId', 'name email phoneNumber driverWalletBalance').lean();
+            .populate('driverId', 'name email phoneNumber driverWalletBalance driverBonusBalance').lean();
         const [totals] = await DriverWalletTransaction.aggregate([
             { $match: { status: 'success' } },
             { $group: {
@@ -46,7 +46,9 @@ router.get('/transactions', async (req, res) => {
                 topups: { $sum: { $cond: [{ $eq: ['$type', 'topup'] }, '$amount', 0] } },
                 commissions: { $sum: { $cond: [{ $eq: ['$type', 'debit'] }, '$amount', 0] } },
                 refunds: { $sum: { $cond: [{ $eq: ['$type', 'refund'] }, '$amount', 0] } },
-                adjustments: { $sum: { $cond: [{ $eq: ['$type', 'adjustment'] }, '$amount', 0] } }
+                adjustments: { $sum: { $cond: [{ $eq: ['$type', 'adjustment'] }, '$amount', 0] } },
+                bonuses: { $sum: { $cond: [{ $eq: ['$type', 'bonus'] }, '$amount', 0] } },
+                bonusMoved: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'transfer'] }, { $eq: ['$wallet', 'main'] }] }, '$amount', 0] } }
             } }
         ]);
         const pending = await DriverWalletTransaction.countDocuments({ type: 'topup', status: 'pending' });
@@ -55,11 +57,12 @@ router.get('/transactions', async (req, res) => {
                 ...item,
                 driver: item.driverId ? {
                     _id: item.driverId._id, name: item.driverId.name, email: item.driverId.email,
-                    phoneNumber: item.driverId.phoneNumber, balance: walletBalance(item.driverId)
+                    phoneNumber: item.driverId.phoneNumber, balance: walletBalance(item.driverId),
+                    bonusBalance: Math.max(0, Number(item.driverId.driverBonusBalance) || 0)
                 } : null,
                 driverId: item.driverId?._id || item.driverId
             })),
-            summary: { ...(totals || { topups: 0, commissions: 0, refunds: 0, adjustments: 0 }), pendingTopups: pending },
+            summary: { ...(totals || { topups: 0, commissions: 0, refunds: 0, adjustments: 0, bonuses: 0, bonusMoved: 0 }), pendingTopups: pending },
             minimumOnlineBalance: MIN_ONLINE_BALANCE
         });
     } catch (error) {
@@ -72,8 +75,8 @@ router.get('/drivers', async (req, res) => {
         const pattern = req.query.q ? new RegExp(escapeRegex(String(req.query.q).trim()), 'i') : null;
         const holders = await walletHolders();
         const filter = pattern ? { $and: [holders, { $or: [{ name: pattern }, { email: pattern }, { phoneNumber: pattern }] }] } : holders;
-        const drivers = await User.find(filter).select('name email phoneNumber driverWalletBalance isOnline role').sort({ name: 1 }).limit(50).lean();
-        res.json({ drivers: drivers.map(driver => ({ ...driver, balance: walletBalance(driver) })) });
+        const drivers = await User.find(filter).select('name email phoneNumber driverWalletBalance driverBonusBalance isOnline role').sort({ name: 1 }).limit(50).lean();
+        res.json({ drivers: drivers.map(driver => ({ ...driver, balance: walletBalance(driver), bonusBalance: Math.max(0, Number(driver.driverBonusBalance) || 0) })) });
     } catch (error) {
         res.status(500).json({ message: 'Could not load drivers.', error: error.message });
     }

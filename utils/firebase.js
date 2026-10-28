@@ -89,7 +89,8 @@ const sendPushNotification = async (userId, title, body, data = {}) => {
         else if (notificationType === 'chat_message' || notificationType === 'incoming_call') preference = 'chatMessages';
         else if (notificationType.includes('payout') || notificationType.includes('transfer')) preference = 'payouts';
         else if (notificationType === 'promotion') preference = 'promotions';
-        if (user.notificationPreferences?.[preference] === false) {
+        else if (notificationType === 'app_update') preference = ''; // update notices always go out
+        if (preference && user.notificationPreferences?.[preference] === false) {
             results.push({ ok: false, error: `turned off in notification settings (${preference})` });
             return results;
         }

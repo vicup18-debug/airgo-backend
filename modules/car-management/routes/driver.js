@@ -22,7 +22,7 @@ const { counterBlockReason, recordCounter } = require('../../../utils/negotiatio
 const { hireAssignment, hireSchedule } = require('../../../utils/hireDriver');
 const {
     MIN_ONLINE_BALANCE, MIN_TOP_UP, MAX_TOP_UP, COMMISSION_RATE, WALLET_COMMISSION_START,
-    walletBalance, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason, trackRideLocation
+    walletBalance, bonusBalance, moveBonusToMain, canGoOnline, topUpAmount, applyAvailability, creditTopUp, verifyTopUp, reconcilePendingTopUps, fareOf, commissionFor, walletBlockReason, trackRideLocation
 } = require('../../../utils/driverWallet');
 // Offers still being negotiated with the passenger are not trips yet.
 const NEGOTIATING = ['Pending Partner', 'Pending Client'];
@@ -403,18 +403,37 @@ router.get('/wallet', async (req, res) => {
         const driver = credited ? await User.findById(req.user._id).lean() : req.user;
         const allPayments = await TripPayment.find({ driverId: req.user._id }).sort({ createdAt: -1 }).lean();
         const summary = payoutSummary(allPayments);
-        const walletTransactions = await DriverWalletTransaction.find({ driverId: req.user._id, status: { $ne: 'pending' } })
-            .sort({ createdAt: -1 }).limit(20).lean();
+        const [walletTransactions, bonusTransactions, bonusDriver] = await Promise.all([
+            DriverWalletTransaction.find({ driverId: req.user._id, status: { $ne: 'pending' }, wallet: { $ne: 'bonus' } })
+                .sort({ createdAt: -1 }).limit(20).lean(),
+            DriverWalletTransaction.find({ driverId: req.user._id, status: 'success', wallet: 'bonus' })
+                .sort({ createdAt: -1 }).limit(20).lean(),
+            User.findById(req.user._id).select('driverBonusBalance').lean()
+        ]);
         res.json({
             model: 'escrow-earnings', currency: 'NGN', balance: summary.pending, summary,
             transactions: allPayments.slice(0, 20),
             driverWallet: {
                 currency: 'NGN', balance: walletBalance(driver), minimumOnlineBalance: MIN_ONLINE_BALANCE,
-                commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP, transactions: walletTransactions
+                commissionRate: COMMISSION_RATE, minimumTopUp: MIN_TOP_UP, transactions: walletTransactions,
+                // Bonus money from Airgo, kept apart until the driver moves it to the main wallet.
+                bonus: { balance: bonusBalance(bonusDriver), transactions: bonusTransactions }
             }
         });
     } catch (error) {
         res.status(500).json({ message: 'Could not load the driver wallet.', error: error.message });
+    }
+});
+
+// Moves bonus money into the main wallet (all of it unless an amount is sent).
+router.post('/wallet/bonus/move', async (req, res) => {
+    try {
+        const result = await moveBonusToMain(req.user._id, req.body?.amount);
+        res.json({ message: `₦${result.moved.toLocaleString('en-NG')} moved to your main wallet.`, ...result });
+    } catch (error) {
+        if (error.status) return res.status(error.status).json({ message: error.message });
+        console.error('Bonus move error:', error);
+        res.status(500).json({ message: 'Could not move your bonus. Try again.' });
     }
 });
 

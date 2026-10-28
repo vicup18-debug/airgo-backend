@@ -15,6 +15,11 @@ const { messaging, sendPushNotification } = require('../../../utils/firebase');
 const { getDriverBidBlockReason, getClientBidBlockReason, NEGOTIATION_STATUSES, NEGOTIATION_TTL_MS, liveNegotiationSince } = require('../../../utils/tripGuards');
 const { requestRadiusKm } = require('../../../utils/requestRadius');
 const { CUSTOMER_REPLY_WINDOW_MS, expiredCustomerReplyQuery, isCarHireNegotiation } = require('../../../utils/negotiation');
+const { attachWelcomeOffer, cleanDeviceId } = require('../../../services/welcomeOffer');
+
+/** The customer's phone id saved with the request (for the welcome offer). */
+const promoDeviceOf = async (rideRequestId) =>
+    (await RideRequest.findById(rideRequestId).select('+promoDeviceId').lean().catch(() => null))?.promoDeviceId || '';
 const { compatibleRole, membershipsForUser, normalizeApp } = require('../../../services/appAccess');
 const { getJwtSecret } = require('../../../utils/jwtSecret');
 const { ratingSummary } = require('../../../utils/ratings');
@@ -252,6 +257,7 @@ router.post('/', async (req, res) => {
             travelScope: travelScope || 'Intra-City',
             requestType,
             paymentMethod: paymentMethod === 'Bank transfer' ? 'Bank transfer' : 'Cash',
+            promoDeviceId: cleanDeviceId(req.body.deviceId) || undefined,
             deliveryDetails: requestType === 'delivery' ? {
                 packageSize: deliveryDetails.packageSize,
                 fragile: Boolean(deliveryDetails.fragile),
@@ -740,6 +746,8 @@ router.post('/:id/accept', async (req, res) => {
             offerStatus: 'None'
         });
 
+        // Airgo welcome offer: the customer's first rides/deliveries cost less; Airgo pays the driver the difference.
+        await attachWelcomeOffer(newBooking, { deviceId: await promoDeviceOf(rideRequest._id) });
         const savedBooking = await newBooking.save();
 
         // 2. Update RideRequest status
@@ -901,6 +909,8 @@ router.put('/:id/select-driver', async (req, res) => {
             negotiationUpdatedAt: new Date()
         });
 
+        // Airgo welcome offer: the customer's first rides/deliveries cost less; Airgo pays the driver the difference.
+        await attachWelcomeOffer(newBooking, { deviceId: await promoDeviceOf(rideRequest._id) });
         const savedBooking = await newBooking.save();
 
         // 2. Update RideRequest status

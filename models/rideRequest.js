@@ -15,6 +15,8 @@ const rideRequestSchema = new mongoose.Schema({
     requestType: { type: String, enum: ['ride', 'delivery'], default: 'ride' },
     // How the customer will pay the driver when the trip ends (rides are paid to the driver directly).
     paymentMethod: { type: String, enum: ['Cash', 'Bank transfer'], default: 'Cash' },
+    // The customer's phone (app install) id, for the welcome offer's one-per-phone rule. Never sent out.
+    promoDeviceId: { type: String, select: false },
     deliveryDetails: {
         packageSize: { type: String, enum: ['Document', 'Small', 'Medium', 'Large'] },
         fragile: { type: Boolean, default: false },

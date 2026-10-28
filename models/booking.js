@@ -19,6 +19,29 @@ const bookingSchema = new mongoose.Schema({
     // "Share my live trip": the secret part of the airgo.ng/t/<token> link the customer sends to
     // people they trust. Anyone with it can follow the ride until it ends.
     shareToken: { type: String, index: { unique: true, sparse: true } },
+    // Short reference the guest shows at the hotel (and partners search by), e.g. "AG-7K3P9Q".
+    bookingRef: { type: String, index: { unique: true, sparse: true } },
+    // Airgo welcome offer on a ride or delivery (see services/welcomeOffer.js). The customer pays the driver
+    // `customerPays`; Airgo credits the driver's wallet with `discount` once the trip is confirmed.
+    welcomeOffer: {
+        type: new mongoose.Schema({
+            percent: Number,
+            maxDiscount: Number,
+            tripNumber: Number,
+            // reserved → credited | held (admin checks) → credited | withheld; released if the trip is cancelled
+            status: { type: String, enum: ['reserved', 'held', 'credited', 'withheld', 'released'] },
+            discount: Number,
+            customerPays: Number,
+            note: String,
+            decidedBy: String,
+            decidedAt: Date,
+            creditedAt: Date,
+            // Hashed device and phone so one person can't collect the offer again with new accounts.
+            deviceHash: { type: String, select: false },
+            phoneHash: { type: String, select: false }
+        }, { _id: false }),
+        default: undefined
+    },
     shareCreatedAt: { type: Date },
 
     // 🟢 DATES & GUESTS
@@ -143,6 +166,27 @@ const bookingSchema = new mongoose.Schema({
 
 bookingSchema.pre('save', function() {
     this.updatedAt = new Date();
+    // Keep the welcome-offer amounts in step with the agreed fare (it can change while negotiating).
+    const offer = this.welcomeOffer;
+    if (offer && ['reserved', 'held'].includes(offer.status)) {
+        const { splitFare } = require('../utils/welcomeOfferMath');
+        const split = splitFare(this.totalPrice, offer.percent, offer.maxDiscount);
+        offer.discount = split.discount;
+        offer.customerPays = split.customerPays;
+    }
+});
+
+// Every new booking gets its reference before it is first saved.
+bookingSchema.pre('validate', async function() {
+    if (!this.isNew || this.bookingRef) return;
+    const { generateBookingRef } = require('../utils/bookingRef');
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const candidate = generateBookingRef();
+        if (!await this.constructor.exists({ bookingRef: candidate })) {
+            this.bookingRef = candidate;
+            return;
+        }
+    }
 });
 
 // Prevent overwrite errors if the server restarts
@@ -154,6 +198,15 @@ bookingSchema.post('save', async function (doc) {
     } catch (error) {
         console.error(`Driver wallet commission failed for booking ${doc._id}:`, error.message);
     }
+    try {
+        if (doc.welcomeOffer?.status === 'reserved') await require('../services/welcomeOffer').syncWelcomeOffer(doc);
+    } catch (error) {
+        console.error(`Welcome offer update failed for booking ${doc._id}:`, error.message);
+    }
 });
+
+bookingSchema.index({ 'welcomeOffer.status': 1, userId: 1 }, { sparse: true });
+bookingSchema.index({ 'welcomeOffer.deviceHash': 1 }, { sparse: true });
+bookingSchema.index({ 'welcomeOffer.phoneHash': 1 }, { sparse: true });
 
 module.exports = mongoose.models.Booking || mongoose.model('Booking', bookingSchema);

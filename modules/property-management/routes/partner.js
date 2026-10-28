@@ -9,6 +9,7 @@ const Room = require('../../../models/room');
 const Booking = require('../../../models/booking');
 const User = require('../../../models/user');
 const PropertyPartnerProfile = require('../../../models/propertyPartnerProfile');
+const { bookingReference } = require('../../../utils/bookingRef');
 const { authMiddleware, hotelPartnerMiddleware } = require('../../../middleware/auth');
 
 router.use(authMiddleware, hotelPartnerMiddleware);
@@ -123,6 +124,7 @@ router.get('/dashboard', async (req, res) => {
     const earningsBookings = allBookings.filter(b => [...paidStatuses, ...escrowStatuses].includes(b.status));
     const recentBookings = allBookings.slice(0, 10).map(b => ({
         id: String(b._id),
+        reference: bookingReference(b),
         guest: b.clientName || 'Guest',
         guestEmail: b.clientEmail || '',
         guestPhone: b.clientPhone || '',
@@ -164,6 +166,7 @@ router.get('/bookings', async (req, res) => {
     res.json({
         bookings: bookings.map(b => ({
             id: String(b._id),
+            reference: bookingReference(b),
             guest: b.clientName || 'Guest',
             guestEmail: b.clientEmail || '',
             guestPhone: b.clientPhone || '',

@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -26,6 +27,8 @@ const {
 const { saveProfilePhoto, saveRegistrationDocument } = require('../../utils/registrationDocuments');
 
 const { getJwtSecret } = require('../../utils/jwtSecret');
+const DeclinedApplication = require('../../models/declinedApplication');
+const { DeclineError, declineApplication, declinedForLogin, declinedMessage } = require('../../services/declineApplication');
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 let transporter;
@@ -378,6 +381,12 @@ const PARTNER_ACCOUNT_MESSAGE = 'This is a partner account. Please sign in with 
 const ADMIN_ROLES = ['admin', 'superadmin'];
 const ADMIN_ACCOUNT_MESSAGE = 'Airgo admin accounts cannot sign in to the customer app. Use the admin dashboard on airgo.ng, or a separate personal account for bookings.';
 
+/** The last declined application of a kept account for this app (shown when they come back to apply again). */
+async function latestDecline(userId, app) {
+    const record = await DeclinedApplication.findOne({ userId: String(userId), app }).sort({ declinedAt: -1 }).lean();
+    return record ? { app: record.app, reason: record.reason, declinedAt: record.declinedAt, message: declinedMessage(record) } : undefined;
+}
+
 router.post('/login', async (req, res) => {
     try {
         const { email, password, app } = req.body;
@@ -393,7 +402,14 @@ router.post('/login', async (req, res) => {
 
         // 1. Find the user by email
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) return res.status(400).json({ code: 'INVALID_CREDENTIALS', message: "Invalid credentials" });
+        if (!user) {
+            // A declined applicant whose account was removed: tell them why (only with their old password).
+            const declined = await declinedForLogin(normalizedEmail, password, bcrypt);
+            if (declined) {
+                return res.status(403).json({ code: 'APPLICATION_DECLINED', app: declined.app, reason: declined.reason, message: declinedMessage(declined) });
+            }
+            return res.status(400).json({ code: 'INVALID_CREDENTIALS', message: "Invalid credentials" });
+        }
 
         // 🟢 CHECK IF ACCOUNT IS LOCKED
         if (user.lockUntil && user.lockUntil > Date.now()) {
@@ -478,7 +494,8 @@ router.post('/login', async (req, res) => {
             membershipRole: membership?.role,
             membership: membership ? membershipSummary(membership) : null,
             enrollmentRequired: Boolean(requestedApp && !membership),
-            nextAction: requestedApp && !membership ? 'COMPLETE_APP_ENROLLMENT' : undefined
+            nextAction: requestedApp && !membership ? 'COMPLETE_APP_ENROLLMENT' : undefined,
+            declinedApplication: requestedApp && !membership ? await latestDecline(user._id, requestedApp) : undefined
         });
     } catch (error) {
         res.status(500).json({ message: "Server error", error: error.message });
@@ -496,7 +513,13 @@ router.post('/partner-login', async (req, res) => {
 
         const normalizedEmail = email.trim().toLowerCase();
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+        if (!user) {
+            const declined = await declinedForLogin(normalizedEmail, password, bcrypt);
+            if (declined) {
+                return res.status(403).json({ code: 'APPLICATION_DECLINED', app: declined.app, reason: declined.reason, message: declinedMessage(declined) });
+            }
+            return res.status(400).json({ message: 'Invalid credentials' });
+        }
 
         if (user.lockUntil && user.lockUntil > Date.now()) {
             return res.status(429).json({ message: 'Too many failed attempts. Please try again in 15 minutes.' });
@@ -526,6 +549,7 @@ router.post('/partner-login', async (req, res) => {
                 enrollmentRequired: true,
                 nextAction: 'COMPLETE_APP_ENROLLMENT',
                 app: 'property',
+                declinedApplication: await latestDecline(user._id, 'property'),
                 user: { id: user._id, name: user.name, email: user.email, phoneNumber: user.phoneNumber }
             });
         }
@@ -638,9 +662,20 @@ router.post('/partner-register', async (req, res) => {
 });
 
 router.get('/partner-application/:id', async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Partner application not found.' });
     const user = await User.findById(req.params.id).select('role partnerType isApproved isEmailVerified idDocumentUrl cacCertificateUrl applicationStatusToken');
+    const membership = user ? await AppMembership.findOne({ userId: user._id, app: 'property' }).select('+applicationStatusToken').sort({ createdAt: -1 }) : null;
+    if (!membership) {
+        // Declined: the application (and maybe the account) is gone; the status token still shows why.
+        const declined = req.query.token
+            ? await DeclinedApplication.findOne({ userId: String(req.params.id), app: 'property', applicationStatusTokens: String(req.query.token) }).sort({ declinedAt: -1 }).lean()
+            : null;
+        if (declined) {
+            return res.json({ isApproved: false, declined: true, reason: declined.reason, declinedAt: declined.declinedAt,
+                accountDeleted: declined.accountDeleted, message: declinedMessage(declined), isEmailVerified: true, detailsReceived: true, documentsReceived: true });
+        }
+    }
     if (!user) return res.status(404).json({ message: 'Partner application not found.' });
-    const membership = await AppMembership.findOne({ userId: user._id, app: 'property' }).select('+applicationStatusToken').sort({ createdAt: -1 });
     if (!membership && user.role !== 'partner') return res.status(404).json({ message: 'Partner application not found.' });
     const validTokens = [membership?.applicationStatusToken, user.applicationStatusToken].filter(Boolean);
     if (!req.query.token || !validTokens.includes(req.query.token)) return res.status(403).json({ message: 'Invalid application status token.' });
@@ -908,6 +943,76 @@ router.put('/restore-partner/:id', authMiddleware, superadminMiddleware, async (
         res.status(200).json(updatedPartner);
     } catch (error) {
         res.status(500).json({ error: error.message });
+    }
+});
+
+// 🟠 DECLINE A PARTNER / DRIVER APPLICATION (with the reason, emailed to them)
+// A fresh applicant's account is removed so the same email can sign up again; someone who also
+// uses Airgo another way keeps their account and simply applies again from the app.
+const escapeHtmlText = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+router.put('/decline-partner/:id', authMiddleware, superadminMiddleware, async (req, res) => {
+    try {
+        const reason = String(req.body?.reason || '').trim().replace(/\s+\n/g, '\n');
+        if (reason.length < 5) return res.status(400).json({ code: 'REASON_REQUIRED', message: 'Write the reason for declining (at least a few words) so the applicant knows what to fix.' });
+        if (reason.length > 1000) return res.status(400).json({ code: 'REASON_TOO_LONG', message: 'Keep the reason under 1,000 characters.' });
+
+        const result = await declineApplication({
+            userId: req.params.id,
+            membershipId: req.body?.membershipId,
+            app: req.body?.app,
+            reason,
+            admin: req.user
+        });
+
+        const firstName = String(result.name || '').trim().split(/\s+/)[0] || 'there';
+        const nextStep = result.accountDeleted
+            ? `When you're ready, sign up again with this same email in ${result.signupWhere}.`
+            : `When you're ready, sign in to ${result.appName} with your usual Airgo email and password and submit your application again.`;
+        sendMailWithPreview({
+            from: '"Airgo Partner Team" <no-reply@airgo.ng>',
+            to: result.email,
+            subject: `Your ${result.appName} application`,
+            text: `Hi ${firstName},\n\nThank you for applying to ${result.appName}. We reviewed your application and could not approve it yet.\n\nReason:\n${reason}\n\nWhat to do next:\n${nextStep}\n\nIf you have questions, reply to support@airgo.ng.\n\nAirgo Partner Team`,
+            html: `<div style="font-family:Arial,sans-serif;color:#1A1A18;line-height:1.5;max-width:560px">
+                <p>Hi ${escapeHtmlText(firstName)},</p>
+                <p>Thank you for applying to ${escapeHtmlText(result.appName)}. We reviewed your application and could not approve it yet.</p>
+                <p style="margin:18px 0 6px;font-weight:700">Reason</p>
+                <div style="background:#FFF7E6;border-left:4px solid #FFB71C;padding:12px 14px;white-space:pre-wrap">${escapeHtmlText(reason)}</div>
+                <p style="margin:18px 0 6px;font-weight:700">What to do next</p>
+                <p style="margin:0">${escapeHtmlText(nextStep)}</p>
+                <p style="margin-top:22px">If you have questions, write to <a href="mailto:support@airgo.ng">support@airgo.ng</a>.</p>
+                <p>Airgo Partner Team</p></div>`
+        }).catch(error => console.error('Decline email failed:', error.message));
+
+        res.json({
+            message: result.accountDeleted
+                ? `Declined. ${result.email} has been emailed the reason and can sign up again with the same email.`
+                : `Declined. ${result.email} has been emailed the reason. Their account was kept because it has ${result.keptBecause.join(' and ')}; they can apply again from ${result.appName}.`,
+            accountDeleted: result.accountDeleted,
+            declined: {
+                id: String(result.record._id), email: result.email, name: result.name, app: result.app,
+                reason, declinedAt: result.record.declinedAt, accountDeleted: result.accountDeleted
+            }
+        });
+    } catch (error) {
+        if (error instanceof DeclineError) return res.status(error.status).json({ code: error.code, message: error.message });
+        console.error('Decline application error:', error);
+        res.status(500).json({ message: 'Could not decline this application.' });
+    }
+});
+
+// Declined applications (newest first) for the admin's "Declined" list.
+router.get('/declined-applications', authMiddleware, superadminMiddleware, async (req, res) => {
+    try {
+        const records = await DeclinedApplication.find({}).sort({ declinedAt: -1 }).limit(300).lean();
+        res.json(records.map(record => ({
+            id: String(record._id), email: record.email, name: record.name, phoneNumber: record.phoneNumber,
+            businessName: record.businessName, app: record.app, role: record.role, reason: record.reason,
+            declinedAt: record.declinedAt, declinedBy: record.declinedBy, accountDeleted: record.accountDeleted
+        })));
+    } catch (error) {
+        res.status(500).json({ message: 'Could not load declined applications.' });
     }
 });
 

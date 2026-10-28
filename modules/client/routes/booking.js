@@ -10,6 +10,7 @@ const Room = require('../../../models/room');
 const Hotel = require('../../../models/hotel');
 const Car = require('../../../models/cars'); 
 const AuditLog = require('../../../models/auditLog');
+const { bookingReference } = require('../../../utils/bookingRef');
 const TripPayment = require('../../../models/tripPayment');
 const Rating = require('../../../models/rating');
 const crypto = require('crypto');
@@ -156,7 +157,7 @@ const broadcastBookingUpdate = (req, booking, { actor } = {}) => {
                         await sendPushNotification(
                             booking.partnerId,
                             '💰 Hotel Booking Payment Secured!',
-                            `Guest payment for ${booking.itemName} is secured in escrow. Prepare for guest arrival on ${formatDisplayDate(booking.checkIn, 'hotel')}!`,
+                            `Airgo booking ${bookingReference(booking)}: ${booking.clientName || 'Guest'} paid for ${booking.itemName}. Arriving ${formatDisplayDate(booking.checkIn, 'hotel')}.`,
                             { bookingId: booking._id.toString(), itemType: 'hotel', type: 'payment_secured', targetApp: 'property', channelId: 'bookings', url: '/bookings', click_action: '/dashboard' }
                         );
                     } else if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
@@ -710,7 +711,7 @@ const sendInvoiceToClient = async (booking) => {
                     from: '"Airgo Concierge" <no-reply@airgo.ng>',
                     to: targetEmail,
                     subject: `Airgo Booking Confirmed: ${booking.itemName}`,
-                    text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nBooking Reference: ${booking._id.toString().substring(0, 12).toUpperCase()}\n\nThank you for choosing Airgo.`,
+                    text: `Hello ${booking.clientName || 'Guest'},\n\nYour reservation payment has been confirmed and secured in escrow. Find your official itinerary and invoice attached.\n\nBooking Reference: ${bookingReference(booking)}\n\nThank you for choosing Airgo.`,
                     attachments: [{ filename: `Airgo_Invoice_${booking._id.toString().substring(0, 8)}.pdf`, content: pdfData }]
                 };
 
@@ -757,8 +758,8 @@ const notifyPartnerOfBooking = async (booking) => {
             const mailOptions = {
                 from: '"Airgo Concierge" <no-reply@airgo.ng>',
                 to: partner.email,
-                subject: `Confirmed Reservation: ${booking.itemName}`,
-                text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Check-out: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
+                subject: `Airgo booking ${bookingReference(booking)}: ${booking.itemName}`,
+                text: `Hello ${partner.name || 'Partner'},\n\nWe are pleased to inform you that a reservation has been made and fully paid for your property through Airgo.\n\nAirgo booking reference: ${bookingReference(booking)}\nThe guest will show this reference when they arrive. You can also find it under Bookings in the Airgo Stay app.\n\nDetails:\n- Item: ${booking.itemName}\n- Client Name: ${booking.clientName}\n- Check-in: ${formatDisplayDate(booking.checkIn, booking.itemType)}\n- Check-out: ${formatDisplayDate(booking.checkOut, booking.itemType)}\n- Guests: ${booking.guests}\n- Status: Paid (Escrow Secured)\n\nPlease ensure everything is prepared for the client's arrival.\n\nBest regards,\nAirgo Team`
             };
 
             if (process.env.RESEND_API_KEY) {
@@ -1000,7 +1001,9 @@ const confirmBookingPayment = async (bookingId, reference) => {
                     '💳 Payment Confirmed!',
                     postTripPayment
                         ? `₦${priceNum.toLocaleString()} payment received for your completed ride.`
-                        : `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
+                        : booking.itemType === 'hotel'
+                            ? `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your booking reference is ${bookingReference(booking)}; show it when you check in.`
+                            : `₦${priceNum.toLocaleString()} secured in Airgo Escrow for ${booking.itemName}. Your driver will contact you shortly.`,
                     { bookingId: booking._id.toString(), itemType: booking.itemType,
                         type: 'payment_confirmed', channelId: booking.itemType === 'hotel' ? 'bookings' : 'rides' }
                 );
@@ -1009,7 +1012,7 @@ const confirmBookingPayment = async (bookingId, reference) => {
                     await sendPushNotification(
                         booking.partnerId,
                         '💰 Hotel Booking Payment Secured!',
-                        `Guest payment for ${booking.itemName} is secured in escrow. Prepare for guest arrival on ${formatDisplayDate(booking.checkIn, 'hotel')}!`,
+                        `Airgo booking ${bookingReference(booking)}: ${booking.clientName || 'Guest'} paid for ${booking.itemName}. Arriving ${formatDisplayDate(booking.checkIn, 'hotel')}.`,
                         { bookingId: booking._id.toString(), itemType: 'hotel', type: 'payment_secured', targetApp: 'property', channelId: 'bookings', url: '/bookings', click_action: '/dashboard' }
                     );
                 } else if (booking.itemType === 'car' && !booking.rideRequestId && booking.partnerId) {
@@ -1051,7 +1054,7 @@ function generatePremiumPDF(booking, doc) {
     
     // Official Invoice Details (Right-aligned in header)
     doc.fillColor('#FFB81C').fontSize(16).font('Helvetica-Bold').text('VAT INVOICE', doc.page.width - 200, 32, { align: 'right', width: 150 });
-    doc.fillColor('#E2E8F0').fontSize(10).font('Helvetica').text(`Booking Ref: ${_id.toString().substring(0,12).toUpperCase()}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
+    doc.fillColor('#E2E8F0').fontSize(10).font('Helvetica').text(`Booking Ref: ${bookingReference(booking)}`, doc.page.width - 200, 52, { align: 'right', width: 150 });
     doc.text(`Issued: ${new Date(booking.createdAt || Date.now()).toLocaleDateString()}`, doc.page.width - 200, 66, { align: 'right', width: 150 });
 
     let y = 130;
@@ -1075,8 +1078,8 @@ function generatePremiumPDF(booking, doc) {
     doc.text(`Phone: ${booking.clientPhone || 'N/A'}`, 50, yLeft, { width: 230 });
     yLeft += doc.heightOfString(`Phone: ${booking.clientPhone || 'N/A'}`, { width: 230 }) + 4;
     
-    doc.text(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, 50, yLeft, { width: 230 });
-    yLeft += doc.heightOfString(`Booking Reference: ${_id.toString().substring(0,12).toUpperCase()}`, { width: 230 }) + 4;
+    doc.text(`Booking Reference: ${bookingReference(booking)}`, 50, yLeft, { width: 230 });
+    yLeft += doc.heightOfString(`Booking Reference: ${bookingReference(booking)}`, { width: 230 }) + 4;
 
     // Right Column (Established Inventories For)
     doc.fillColor('#1A202C').fontSize(13).font('Helvetica-Bold').text(itemName, 300, yRight, { width: 240 });
