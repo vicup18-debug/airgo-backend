@@ -162,6 +162,14 @@ router.get('/vehicle', async (req, res) => {
 router.get('/dashboard', async (req, res) => {
     try {
         const now = new Date();
+        // Anyone still marked online with a wallet at or below the minimum is switched off here.
+        if (req.user.isOnline && !canGoOnline(req.user) && !(await hireAssignment(req.user._id))) {
+            applyAvailability(req.user, false, now);
+            await User.updateOne({ _id: req.user._id }, {
+                $set: { isOnline: false, onlineMinutesToday: req.user.onlineMinutesToday, onlineMinutesDate: req.user.onlineMinutesDate },
+                $unset: { onlineSince: 1 }
+            });
+        }
         const today = periodStart('today', now);
         const driverId = String(req.user._id);
         const [vehicle, profile, rating, tripsToday, activeTrip, earningsToday, earningsAll] = await Promise.all([

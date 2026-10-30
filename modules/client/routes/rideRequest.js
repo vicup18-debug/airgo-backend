@@ -1,5 +1,5 @@
 const express = require('express');
-const { walletBlockReason, trackRideLocation } = require('../../../utils/driverWallet');
+const { walletBlockReason, trackRideLocation, canGoOnline, applyAvailability } = require('../../../utils/driverWallet');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -360,6 +360,27 @@ router.get('/available', async (req, res) => {
 
         if (user.role !== 'driver' && user.role !== 'admin') {
             return res.status(403).json({ message: "Forbidden. Access restricted to drivers." });
+        }
+
+        // A driver whose wallet is at or below the minimum is offline and sees no requests until they top up.
+        const walletAllowsWork = user.role !== 'driver' || canGoOnline(user);
+        if (!walletAllowsWork) {
+            const lat = parseFloat(req.query.lat);
+            const lon = parseFloat(req.query.lon);
+            if (!isNaN(lat) && !isNaN(lon)) {
+                // Keep tracking the position (a trip already accepted may be in progress).
+                User.updateOne({ _id: user._id }, { $set: { locationUpdatedAt: new Date(), currentLocation: { type: 'Point', coordinates: [lon, lat] } } })
+                    .catch(err => console.error('Error updating driver location:', err.message));
+                trackRideLocation(user._id, [lon, lat]).catch(err => console.error('Ride location tracking failed:', err.message));
+            }
+            if (user.isOnline) {
+                applyAvailability(user, false);
+                await User.updateOne({ _id: user._id }, {
+                    $set: { isOnline: false, onlineMinutesToday: user.onlineMinutesToday, onlineMinutesDate: user.onlineMinutesDate },
+                    $unset: { onlineSince: 1 }
+                }).catch(err => console.error('Could not take low-balance driver offline:', err.message));
+            }
+            return res.status(200).json([]);
         }
 
         const query = { status: 'pending' };

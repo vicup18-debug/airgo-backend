@@ -335,8 +335,12 @@ io.on('connection', (socket) => {
             console.log(`👤 Socket ${socket.id} joined driver room: ${driverId}`);
             try {
                 const User = require('./models/user');
-                await User.findByIdAndUpdate(driverId, { isOnline: true });
-                console.log(`🟢 Driver ${driverId} marked online`);
+                const { MIN_ONLINE_BALANCE } = require('./utils/driverWallet');
+                // Only drivers whose wallet is above the minimum can be online.
+                const marked = await User.updateOne(
+                    { _id: driverId, driverWalletBalance: { $gt: MIN_ONLINE_BALANCE } },
+                    { $set: { isOnline: true } });
+                console.log(marked.modifiedCount || marked.matchedCount ? `🟢 Driver ${driverId} marked online` : `🔸 Driver ${driverId} stays offline (wallet too low)`);
             } catch (err) {
                 console.error(`Error marking driver ${driverId} online:`, err);
             }
@@ -559,6 +563,7 @@ io.on('connection', (socket) => {
 // Start the Engine
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
+    require('./utils/keepAlive').startKeepAlive();
     console.log(`
 🚀 ==========================================
    AIRGO ENGINE IS LIVE
