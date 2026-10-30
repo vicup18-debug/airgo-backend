@@ -10,8 +10,9 @@ const { splitFare } = require('../utils/welcomeOfferMath');
 //  - App only (the phone's install id is required), once per account, phone number AND phone: new
 //    accounts on the same phone or with the same number share the same 3 trips.
 //  - Only completed trips count; a cancelled trip gives its slot back and nothing is paid.
-//  - The driver is only credited when Drive's location trail shows the trip happened (reached the pickup,
-//    started, and got near the drop-off). Anything unusual is held for an admin to approve.
+//  - The driver is credited automatically as soon as the trip is completed. Only clear abuse (the driver and
+//    customer share a phone number, or a driver piles up offer trips in a day) is held for an admin to approve;
+//    other oddities in Drive's location trail are paid but noted for the admin to look at.
 //  - Caps: per trip, customers in total, and an overall budget, all set by the admin.
 
 const KEY = 'welcome';
@@ -139,50 +140,59 @@ function metresBetween([lon1, lat1], [lon2, lat2]) {
 }
 const validPoint = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite) && !(point[0] === 0 && point[1] === 0);
 
-/** Why the driver's credit needs an admin's look, or '' when the trip clearly happened. */
-async function holdReason(booking) {
+/**
+ * Looks over a completed offer trip.
+ *  hold:  why the credit must wait for an admin ('' = pay now). Only clear abuse.
+ *  flags: things that look odd but don't stop the payment; saved as a note for the admin.
+ */
+async function checkTrip(booking) {
     const Booking = require('../models/booking');
     const User = require('../models/user');
     const trail = await Booking.findById(booking._id)
         .select('reachedPickupAt driverArrivedAt tripStartedAt closestToDropoffMeters pickupCoords dropoffCoords driverId userId updatedAt').lean();
     const ride = trail || booking;
-    if (!ride.tripStartedAt) return 'The trip was never started in the app.';
-    const endedAt = new Date(ride.updatedAt || Date.now()).getTime();
-    if (endedAt - new Date(ride.tripStartedAt).getTime() < MIN_TRIP_MS) return 'The trip was ended less than 2 minutes after it started.';
-    if (!ride.reachedPickupAt && !ride.driverArrivedAt) return 'The driver never reached the pickup point.';
+    const flags = [];
 
+    // The driver booking their own ride with the customer app.
+    const [driver, customer] = await Promise.all([
+        User.findById(ride.driverId).select('phoneNumber currentLocation locationUpdatedAt').lean(),
+        User.findById(ride.userId).select('phoneNumber').lean()
+    ]);
+    const driverPhone = phoneKey(driver?.phoneNumber);
+    if (driverPhone && driverPhone === phoneKey(customer?.phoneNumber)) {
+        return { hold: 'The driver and the customer have the same phone number.', flags };
+    }
+    // Many offer trips for one driver in a day.
+    const recent = await Booking.countDocuments({
+        _id: { $ne: ride._id }, driverId: String(ride.driverId), 'welcomeOffer.status': { $in: ['credited', 'held'] },
+        'welcomeOffer.decidedAt': { $gte: new Date(Date.now() - DAY_MS) }
+    });
+    if (recent >= DRIVER_DAILY_LIMIT) {
+        return { hold: `The driver already had ${recent} welcome-offer trips in the last 24 hours.`, flags };
+    }
+
+    // Paid anyway, but worth a look.
+    if (!ride.tripStartedAt) flags.push('The trip was never started in the app.');
+    else if (new Date(ride.updatedAt || Date.now()).getTime() - new Date(ride.tripStartedAt).getTime() < MIN_TRIP_MS) {
+        flags.push('The trip was ended less than 2 minutes after it started.');
+    }
+    if (!ride.reachedPickupAt && !ride.driverArrivedAt) flags.push('The driver never marked arrival at the pickup.');
     const pickup = validPoint(ride.pickupCoords?.coordinates) ? ride.pickupCoords.coordinates : null;
     const dropoff = validPoint(ride.dropoffCoords?.coordinates) ? ride.dropoffCoords.coordinates : null;
     if (pickup && dropoff && metresBetween(pickup, dropoff) > 2 * NEAR_METRES) {
         let reached = Number.isFinite(ride.closestToDropoffMeters) && ride.closestToDropoffMeters <= NEAR_METRES;
         if (!reached) {
-            const driver = await User.findById(ride.driverId).select('currentLocation locationUpdatedAt').lean();
             const here = validPoint(driver?.currentLocation?.coordinates) ? driver.currentLocation.coordinates : null;
             const fresh = driver?.locationUpdatedAt && Date.now() - new Date(driver.locationUpdatedAt).getTime() < 30 * 60 * 1000;
             reached = Boolean(here && fresh && metresBetween(here, dropoff) <= NEAR_METRES);
         }
-        if (!reached) return "Drive's location never showed the driver at the drop-off.";
+        if (!reached) flags.push("Drive's location never showed the driver at the drop-off.");
     }
-
-    // The driver booking their own ride with the customer app.
-    const [driver, customer] = await Promise.all([
-        User.findById(ride.driverId).select('phoneNumber').lean(),
-        User.findById(ride.userId).select('phoneNumber').lean()
-    ]);
-    const driverPhone = phoneKey(driver?.phoneNumber);
-    if (driverPhone && driverPhone === phoneKey(customer?.phoneNumber)) return 'The driver and the customer have the same phone number.';
-
-    // Unusual patterns: many offer trips for one driver in a day, or the same customer again.
-    const recent = await Booking.countDocuments({
-        _id: { $ne: ride._id }, driverId: String(ride.driverId), 'welcomeOffer.status': { $in: ['credited', 'held'] },
-        'welcomeOffer.decidedAt': { $gte: new Date(Date.now() - DAY_MS) }
-    });
-    if (recent >= DRIVER_DAILY_LIMIT) return `The driver already had ${recent} welcome-offer trips in the last 24 hours.`;
     const repeat = await Booking.exists({
         _id: { $ne: ride._id }, driverId: String(ride.driverId), userId: String(ride.userId), 'welcomeOffer.status': { $in: ['credited', 'held'] }
     });
-    if (repeat) return 'This driver already had a welcome-offer trip with this customer.';
-    return '';
+    if (repeat) flags.push('This driver already had a welcome-offer trip with this customer.');
+    return { hold: '', flags };
 }
 
 /** Pays Airgo's share into the driver's bonus wallet, once (idempotent by reference). */
@@ -223,12 +233,15 @@ async function syncWelcomeOffer(booking) {
         { returnDocument: 'after' }
     ).lean();
     if (!claimed) return null;
-    const reason = await holdReason(claimed);
-    if (reason) {
-        await Booking.updateOne({ _id: booking._id }, { $set: { 'welcomeOffer.note': reason } });
+    const { hold, flags } = await checkTrip(claimed);
+    if (hold) {
+        await Booking.updateOne({ _id: booking._id }, { $set: { 'welcomeOffer.note': hold } });
         return 'held';
     }
     await creditDriver(claimed);
+    if (flags.length) {
+        await Booking.updateOne({ _id: booking._id }, { $set: { 'welcomeOffer.note': `Paid automatically. Worth a look: ${flags.join(' ')}`.slice(0, 300) } });
+    }
     return 'credited';
 }
 
