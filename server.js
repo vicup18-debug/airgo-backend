@@ -16,6 +16,7 @@ const { registerCoreRoutes } = require('./core');
 const clientModule = require('./modules/client');
 const { registerPropertyManagementRoutes } = require('./modules/property-management');
 const { registerCarManagementRoutes } = require('./modules/car-management');
+const { registerFlightRoutes } = require('./modules/flights');
 const Booking = require('./models/booking');
 
 // Initialize App
@@ -103,6 +104,7 @@ registerCoreRoutes(app);
 clientModule.registerClientRoutes(app);
 registerPropertyManagementRoutes(app);
 registerCarManagementRoutes(app);
+registerFlightRoutes(app);
 
 // Static Files
 app.use('/images', express.static(path.join(__dirname, 'public/images')));
@@ -114,7 +116,7 @@ app.get('/api/version', (req, res) => {
     res.json({
         commit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
         branch: process.env.RENDER_GIT_BRANCH || 'unknown',
-        features: ['negotiation-limits', 'delivery-recipient-details', 'pin-email-code']
+        features: ['negotiation-limits', 'delivery-recipient-details', 'pin-email-code', 'flights']
     });
 });
 
@@ -171,7 +173,7 @@ document.getElementById('back').href=url;setTimeout(function(){window.location.r
 // ==========================================
 // Paystack sends the customer here when they finish paying in the browser. This page opens the Airgo
 // app on the screen they paid from, which confirms the payment and shows the booking.
-const CUSTOMER_RETURN_SCREENS = { payment: 'Hotel booking', 'car-hire-payment': 'Car hire' };
+const CUSTOMER_RETURN_SCREENS = { payment: 'Hotel booking', 'car-hire-payment': 'Car hire', 'flight-payment': 'Flight booking' };
 app.get('/api/payments/return/:screen', (req, res) => {
     const screen = Object.prototype.hasOwnProperty.call(CUSTOMER_RETURN_SCREENS, req.params.screen) ? req.params.screen : 'payment';
     const reference = String(req.query.reference || req.query.trxref || '');
@@ -207,7 +209,10 @@ app.post('/api/payments/webhook', async (req, res) => {
                 const metadata = typeof event.data.metadata === 'string' ? JSON.parse(event.data.metadata) : event.data.metadata;
                 const bookingId = metadata?.bookingId;
 
-                if (metadata?.purpose === 'driver-wallet-topup') {
+                if (metadata?.purpose === 'flight-order') {
+                    const order = await require('./services/flights').fulfilPayment(reference, event.data.amount, event.data.paid_at ? new Date(event.data.paid_at) : new Date());
+                    console.log(`✈️ Flight payment ${reference}: ${order ? order.status : 'no matching booking'}.`);
+                } else if (metadata?.purpose === 'driver-wallet-topup') {
                     const { creditTopUp } = require('./utils/driverWallet');
                     const credited = await creditTopUp(reference, event.data.requested_amount || event.data.amount);
                     console.log(`Driver wallet top up ${reference}: ${credited.credited ? 'credited' : credited.reason}.`);
@@ -229,6 +234,11 @@ app.post('/api/payments/webhook', async (req, res) => {
                 if (reference && status) {
                     await Booking.updateOne({ paymentReference: reference, status: 'Cancelled' },
                         { $set: { refundStatus: status } });
+                    const flightRefund = status === 'processed' ? 'processed' : status === 'failed' ? 'failed' : null;
+                    if (flightRefund) {
+                        await require('./models/flightOrder').updateOne({ 'payment.reference': reference, 'refund.status': { $in: ['pending', 'failed'] } },
+                            { $set: { 'refund.status': flightRefund, 'refund.updatedAt': new Date() } });
+                    }
                 }
             } else if (event.event === 'transfer.success') {
                 const TripPayment = require('./models/tripPayment');
@@ -280,6 +290,7 @@ mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/airgo-db')
         // Start Escrow Payout Cron Job
         const startPayoutCron = require('./cron/payoutCron');
         startPayoutCron();
+        require('./cron/flightCron').startFlightCron();
     })
     .catch(err => console.log("❌ DB Connection Error:", err));
 
