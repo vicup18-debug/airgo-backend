@@ -21,6 +21,19 @@ const Booking = require('./models/booking');
 
 // Initialize App
 const app = express();
+
+// Log every API request the moment it arrives (before body parsing), then again with its outcome.
+// An upload that never reaches the server shows no "incoming" line; a dropped one shows "closed early".
+app.use((req, res, next) => {
+    if (!req.originalUrl.startsWith('/api/') || req.originalUrl.startsWith('/api/version')) return next();
+    const started = Date.now();
+    const sizeMb = (Number(req.headers['content-length'] || 0) / 1048576).toFixed(1);
+    const tag = `${req.method} ${req.originalUrl.split('?')[0]}`;
+    if (req.method !== 'GET') console.log(`[req] incoming ${tag} (${sizeMb} MB declared)`);
+    res.on('finish', () => { if (req.method !== 'GET' || res.statusCode >= 400) console.log(`[req] ${tag} -> ${res.statusCode} (${Date.now() - started} ms)`); });
+    res.on('close', () => { if (!res.writableFinished) console.warn(`[req] ${tag} CLOSED EARLY by the client/network after ${Date.now() - started} ms (${sizeMb} MB declared)`); });
+    next();
+});
 const server = http.createServer(app);
 
 // ==========================================
@@ -569,15 +582,6 @@ io.on('connection', (socket) => {
             }
         }
     });
-});
-
-// Log every sign-up/enrollment attempt (size and outcome) so failures are visible in Render logs.
-app.use(['/api/auth/register', '/api/auth/partner-register', '/api/access/enroll'], (req, res, next) => {
-    const started = Date.now();
-    const sizeMb = (Number(req.headers['content-length'] || 0) / 1048576).toFixed(1);
-    res.on('finish', () => console.log(`[signup] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${sizeMb} MB, ${Date.now() - started} ms)`));
-    res.on('close', () => { if (!res.writableFinished) console.warn(`[signup] ${req.originalUrl} connection closed before a response (${sizeMb} MB, ${Date.now() - started} ms)`); });
-    next();
 });
 
 // Always answer errors (too-large body, bad JSON) with JSON, never Express's HTML error page.
