@@ -571,6 +571,26 @@ io.on('connection', (socket) => {
     });
 });
 
+// Log every sign-up/enrollment attempt (size and outcome) so failures are visible in Render logs.
+app.use(['/api/auth/register', '/api/auth/partner-register', '/api/access/enroll'], (req, res, next) => {
+    const started = Date.now();
+    const sizeMb = (Number(req.headers['content-length'] || 0) / 1048576).toFixed(1);
+    res.on('finish', () => console.log(`[signup] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${sizeMb} MB, ${Date.now() - started} ms)`));
+    res.on('close', () => { if (!res.writableFinished) console.warn(`[signup] ${req.originalUrl} connection closed before a response (${sizeMb} MB, ${Date.now() - started} ms)`); });
+    next();
+});
+
+// Always answer errors (too-large body, bad JSON) with JSON, never Express's HTML error page.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status || err.statusCode || 500;
+    console.error(`[error] ${req.method} ${req.originalUrl} -> ${status}: ${err.message}`);
+    if (err.type === 'entity.too.large') {
+        return res.status(413).json({ code: 'PAYLOAD_TOO_LARGE', message: 'Your documents are too large to upload together. Use smaller photos and try again.' });
+    }
+    res.status(status).json({ code: err.code, message: status >= 500 ? 'Server error' : err.message });
+});
+
 // Start the Engine
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {

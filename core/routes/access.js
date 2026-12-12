@@ -133,7 +133,8 @@ router.post('/enroll', authMiddleware, async (req, res) => {
             applicationStatusToken: application.applicationStatusToken
         });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        console.error('[enroll] failed:', error.code || '', error.message);
+        res.status(error.status || 400).json({ code: error.code, message: error.message });
     }
 });
 

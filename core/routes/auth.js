@@ -337,7 +337,12 @@ router.post('/register', async (req, res) => {
             membership: membership ? membershipSummary(membership) : null
         });
     } catch (error) {
-        res.status(500).json({ message: "Server error", error: error.message });
+        console.error('[register] failed:', error.code || '', error.message);
+        res.status(error.status || 500).json({
+            code: error.code,
+            message: error.status ? error.message : "Server error",
+            error: error.message
+        });
     }
 });
 

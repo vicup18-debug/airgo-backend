@@ -1,13 +1,22 @@
 const { storeFile, uniqueName } = require('./fileStorage');
 
 /** Validates an uploaded ID / CAC / licence document (data URL) and stores it. Returns its URL. */
+function documentError(message, code) {
+    const error = new Error(message);
+    error.status = 400;
+    error.code = code;
+    return error;
+}
+
 async function saveRegistrationDocument(dataUrl, prefix) {
-    if (typeof dataUrl !== 'string') throw new Error('Both identity and CAC documents are required.');
-    const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|heic|heif)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
-    if (!match) throw new Error('Documents must be JPEG, PNG, WebP, HEIC, or PDF files.');
+    if (typeof dataUrl !== 'string') throw documentError('A required document is missing. Please add it and submit again.', 'DOCUMENT_MISSING');
+    // Some Android pickers label JPEGs as image/jpg, and phones may wrap base64 across lines.
+    const match = dataUrl.replace(/\s+/g, '').match(/^data:(image\/(?:jpeg|jpg|png|webp|heic|heif)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) throw documentError('Documents must be JPEG, PNG, WebP, HEIC, or PDF files.', 'DOCUMENT_TYPE_INVALID');
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 8 * 1024 * 1024) throw new Error('Each document must be 8 MB or smaller.');
-    return storeFile(buffer, match[1], uniqueName(prefix), 'documents');
+    if (buffer.length > 8 * 1024 * 1024) throw documentError('Each document must be 8 MB or smaller.', 'DOCUMENT_TOO_LARGE');
+    const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    return storeFile(buffer, mimeType, uniqueName(prefix), 'documents');
 }
 
 /**
