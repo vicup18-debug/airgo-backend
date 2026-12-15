@@ -174,7 +174,8 @@ router.get('/dashboard', async (req, res) => {
         const driverId = String(req.user._id);
         const [vehicle, profile, rating, tripsToday, activeTrip, earningsToday, earningsAll] = await Promise.all([
             Car.findOne({ driverId }).lean(),
-            DriverProfile.findOne({ userId: req.user._id }).select('vehicle').lean(),
+            // Dispatch riders keep their details in VehiclePartnerProfile, so use the same lookup as /me.
+            applicationProfileOf(req.user._id),
             ratingSummary(req.user._id),
             Booking.countDocuments({ driverId, itemType: 'car', status: { $in: COMPLETED_STATUSES }, updatedAt: { $gte: today } }),
             Booking.findOne({ driverId, itemType: 'car', status: { $in: ACTIVE_STATUSES }, offerStatus: { $nin: NEGOTIATING } }).sort({ updatedAt: -1 }).lean(),
