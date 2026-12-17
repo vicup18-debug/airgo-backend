@@ -16,6 +16,7 @@ const axios = require('axios');
 const DriverWalletTransaction = require('../../../models/driverWalletTransaction');
 const { saveRegistrationDocument } = require('../../../utils/registrationDocuments');
 const { ratingSummary } = require('../../../utils/ratings');
+const { mergeVehicleDetails } = require('../../../utils/vehicleDetails');
 const { sendPushNotification } = require('../../../utils/firebase');
 const { REQUEST_RADIUS_OPTIONS_KM, parseRequestRadius, requestRadiusKm } = require('../../../utils/requestRadius');
 const { counterBlockReason, recordCounter } = require('../../../utils/negotiation');
@@ -156,6 +157,26 @@ router.get('/vehicle', async (req, res) => {
         res.json(vehicle);
     } catch (error) {
         res.status(500).json({ message: 'Could not load the assigned vehicle.', error: error.message });
+    }
+});
+
+// Lets a driver or dispatch rider add or correct the make, colour and plate shown to passengers.
+router.put('/vehicle-details', async (req, res) => {
+    try {
+        const profile = await applicationProfileOf(req.user._id);
+        if (!profile) return res.status(404).json({ message: 'We could not find your driver profile.' });
+        const { vehicle, error } = mergeVehicleDetails(profile.vehicle, req.body);
+        if (error) return res.status(400).json({ message: error });
+        const update = { $set: { 'vehicle.make': vehicle.make, 'vehicle.colour': vehicle.colour, 'vehicle.plate': vehicle.plate } };
+        // Drivers keep this in DriverProfile and dispatch riders in VehiclePartnerProfile: update whichever exists.
+        await Promise.all([
+            DriverProfile.updateOne({ userId: req.user._id }, update),
+            VehiclePartnerProfile.updateOne({ userId: req.user._id }, update)
+        ]);
+        res.json({ message: 'Vehicle details updated.', registeredVehicle: registeredVehicle({ vehicle }) });
+    } catch (error) {
+        console.error('[vehicle-details] failed:', error.message);
+        res.status(500).json({ message: 'Could not update your vehicle details.' });
     }
 });
 
