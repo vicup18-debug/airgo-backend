@@ -24,6 +24,21 @@ function cloudinarySignature(params, apiSecret) {
 }
 
 /**
+ * In production the server disk is wiped on every deploy, so a silent fallback to it loses people's
+ * ID documents. Fail the upload with a clear, retryable error instead. Set ALLOW_LOCAL_FILE_FALLBACK=true
+ * to restore the old behaviour.
+ */
+const localFallbackAllowed = () => process.env.NODE_ENV !== 'production' || process.env.ALLOW_LOCAL_FILE_FALLBACK === 'true';
+
+function storageUnavailable(reason) {
+    const error = new Error('We could not save your document right now. Please check your connection and try again in a moment.');
+    error.status = 503;
+    error.code = 'FILE_STORAGE_UNAVAILABLE';
+    error.reason = reason;
+    return error;
+}
+
+/**
  * Stores a file and returns its URL.
  * @param {Buffer} buffer file contents
  * @param {string} mimeType e.g. image/jpeg or application/pdf
@@ -41,20 +56,32 @@ async function storeFile(buffer, mimeType, name, folder) {
             signature: cloudinarySignature(params, config.apiSecret),
             file: `data:${mimeType};base64,${buffer.toString('base64')}`,
         });
-        try {
-            const response = await axios.post(
-                `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/auto/upload`,
-                form.toString(),
-                { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 30000, maxBodyLength: Infinity },
-            );
-            if (response.data?.secure_url) return response.data.secure_url;
-            console.error('Cloudinary upload returned no URL; saving the file on the server instead.');
-        } catch (error) {
-            // Never block a sign-up or listing because file storage is misconfigured: log the exact
-            // Cloudinary reason (e.g. "Invalid Signature", "Unknown API key") and keep the file locally.
-            const reason = error.response?.data?.error?.message || error.message;
-            console.error(`Cloudinary upload failed (${error.response?.status || 'no response'}): ${reason}. Saving the file on the server instead.`);
+        let lastReason = '';
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+            try {
+                const response = await axios.post(
+                    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/auto/upload`,
+                    form.toString(),
+                    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 30000, maxBodyLength: Infinity },
+                );
+                if (response.data?.secure_url) return response.data.secure_url;
+                lastReason = 'Cloudinary returned no URL';
+                console.error(`Cloudinary upload returned no URL (attempt ${attempt}).`);
+            } catch (error) {
+                // Log the exact Cloudinary reason (e.g. "Invalid Signature", "Unknown API key").
+                const status = error.response?.status;
+                lastReason = error.response?.data?.error?.message || error.message;
+                console.error(`Cloudinary upload failed (attempt ${attempt}, ${status || 'no response'}): ${lastReason}`);
+                const retryable = !status || status >= 500 || status === 429;
+                if (!retryable) break;
+            }
+            if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 600));
         }
+        if (!localFallbackAllowed()) throw storageUnavailable(lastReason);
+        console.error('Saving the file on the local disk instead (development only).');
+    } else if (!localFallbackAllowed()) {
+        console.error('CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET are not set. Refusing to keep uploads on the server disk, which Render wipes on every deploy.');
+        throw storageUnavailable('Cloudinary is not configured');
     }
     const extension = mimeType === 'application/pdf' ? 'pdf' : mimeType.split('/')[1].replace('jpeg', 'jpg');
     const directory = path.join(__dirname, '../public/uploads');
