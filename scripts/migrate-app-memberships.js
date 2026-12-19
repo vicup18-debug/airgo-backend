@@ -10,10 +10,20 @@ const { createMembership, legacyMemberships, profileForRegistration } = require(
 
 async function migrate() {
     const apply = process.argv.includes('--apply');
+    // --email=person@example.com limits the run to a single account (recommended for a first run).
+    const emailArg = process.argv.find(arg => arg.startsWith('--email='));
+    const onlyEmail = emailArg ? emailArg.slice('--email='.length).trim().toLowerCase() : '';
+    if (emailArg && !onlyEmail) throw new Error('--email needs an address, e.g. --email=person@example.com');
     if (!process.env.MONGO_URI) throw new Error('MONGO_URI is required.');
     await mongoose.connect(process.env.MONGO_URI);
 
-    const users = await User.find({ role: { $in: ['client', 'user', 'driver', 'partner'] } });
+    const filter = { role: { $in: ['client', 'user', 'driver', 'partner'] } };
+    if (onlyEmail) filter.email = onlyEmail;
+    const users = await User.find(filter);
+    if (onlyEmail && !users.length) {
+        console.log(`No account with a legacy role was found for ${onlyEmail}. Nothing to do.`);
+        return;
+    }
     let existing = 0;
     let planned = 0;
     let created = 0;
@@ -36,7 +46,7 @@ async function migrate() {
         }
     }
 
-    console.log(JSON.stringify({ mode: apply ? 'apply' : 'dry-run', users: users.length, existing, planned, created }, null, 2));
+    console.log(JSON.stringify({ mode: apply ? 'apply' : 'dry-run', scope: onlyEmail || 'all legacy accounts', users: users.length, existing, planned, created }, null, 2));
     if (!apply) console.log('No records were changed. Re-run with --apply after reviewing this count.');
 }
 
